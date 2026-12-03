@@ -1,4 +1,5 @@
 import { Check, CheckCheck, RotateCcw, Wrench, X } from 'lucide-react';
+import type { FeedbackDetail } from '@/lib/agent-api';
 import { cn, formatMessageTime } from '@/lib/utils';
 import { MarkdownContent } from './markdown-content';
 import { MessageActions } from './message-actions';
@@ -15,7 +16,7 @@ interface MessageBubbleProps {
   /** Buttons for the pending action; only the LAST answer gets them, and not mid-turn. */
   onRespond?: (decision: PendingDecision) => Promise<void>;
   /** Thumbs; absent for guests. */
-  onRate?: (rating: 'up' | 'down') => Promise<void>;
+  onRate?: (rating: 'up' | 'down', detail?: FeedbackDetail) => Promise<void>;
   /** Ask the question again, offered on an answer that named a setup gap (F70). */
   onRetry?: () => Promise<void>;
 }

@@ -1,0 +1,92 @@
+test_type: integration-test
+
+# admin.evolution (plan-19 phase 4a): every op admin-only; quality_report sums the
+# global usage/feedback day rows; the eval ops go through eval-store; run_eval starts
+# eval-run detached; feedback_to_case turns a shared 👎 into an eval case.
+
+wfspec:
+  name: admin.evolution
+
+test_data:
+  admin: &admin {ok: true, data: {role: admin}}
+  config: &config {ok: true, data: {config: {access: {admin_user_ids: [u1]}}}}
+
+test_cases:
+  - id: a-non-admin-is-forbidden-and-nothing-is-read
+    input: {op: quality_report, agent_id: moco}
+    mocks:
+      - {step_name: resolve-config, _: *config}
+      - {step_name: identify-caller, _: {ok: true, data: {role: user}}}
+      - {step_name: list-usage-keys, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'forbidden' }}"
+
+  - id: quality-is-summed-per-day-and-route-within-the-window
+    input: {op: quality_report, agent_id: moco, days: 2}
+    mocks:
+      - {step_name: resolve-config, _: *config}
+      - {step_name: identify-caller, _: *admin}
+      # `since` is yesterday: today's and yesterday's keys stay, an old one is cut.
+      - step_name: list-usage-keys
+        _: >-
+          {{ [{'key': 'usage_day:' + now().date().isoformat() + ':u1'}, {'key': 'usage_day:' + now().date().isoformat() + ':u2'},
+              {'key': 'usage_day:' + since + ':u1'}, {'key': 'usage_day:2020-01-01:u1'}] }}
+      - step_name: read-usage-row
+        _: >-
+          {{ {'day': usage_key.split(':')[1], 'user_id': usage_key.split(':')[2], 'turns': 2,
+              'quality': {'rag': {'turns': 2, 'error': 1}, 'chat': {'turns': 1}} if usage_key.endswith(':u1') else {'rag': {'turns': 2, 'ungrounded': 2}}} }}
+      - {step_name: list-feedback-keys, _: "{{ [{'key': 'feedback_day:' + since + ':u1'}] }}"}
+      - {step_name: read-feedback-row, _: "{{ {'day': since, 'user_id': 'u1', 'up': 1, 'down': 2, 'shared': 1} }}"}
+    expect:
+      assert:
+        - "{{ ok == True and data['days'] == 2 and len(data['by_day']) == 2 }}"
+        - "{{ data['by_day'][1]['users'] == 2 and data['by_day'][1]['turns'] == 4 }}"
+        - "{{ data['by_day'][1]['quality']['rag']['turns'] == 4 and data['by_day'][1]['quality']['rag']['ungrounded'] == 2 and data['by_day'][1]['quality']['rag']['error'] == 1 }}"
+        - "{{ data['totals']['quality']['rag']['turns'] == 6 and data['totals']['quality']['chat']['turns'] == 2 }}"
+        - "{{ data['totals']['feedback'] == {'up': 1, 'down': 2, 'implicit_down': 0, 'shared': 1} }}"
+
+  - id: list-eval-runs-goes-to-the-store
+    input: {op: list_eval_runs, agent_id: moco, limit: 3}
+    mocks:
+      - {step_name: resolve-config, _: *config}
+      - {step_name: identify-caller, _: *admin}
+      - {step_name: call-eval-store, _: "{{ {'ok': True, 'data': {'runs': [{'run_id': 'r1'}]}} }}"}
+    expect:
+      assert:
+        - "{{ ok == True and data['runs'][0]['run_id'] == 'r1' }}"
+
+  - id: run-eval-starts-a-detached-run
+    input: {op: run_eval, agent_id: moco, case_ids: [hello]}
+    mocks:
+      - {step_name: resolve-config, _: *config}
+      - {step_name: identify-caller, _: *admin}
+      - {step_name: start-eval-run, _: {workflow_id: "eval-run:abc"}}
+    expect:
+      assert:
+        - "{{ ok == True and data == {'started': True, 'workflow_id': 'eval-run:abc'} }}"
+
+  - id: a-shared-thumbs-down-becomes-an-eval-case
+    input: {op: feedback_to_case, agent_id: moco, key: "case:u1:s1:2", kind: answer, keywords: [retry_policy]}
+    mocks:
+      - {step_name: resolve-config, _: *config}
+      - {step_name: identify-caller, _: *admin}
+      - step_name: list-shared
+        _: {ok: true, data: {cases: [{key: "case:u1:s1:2", question: "How do retries work?", comment: "it skipped backoff"}]}}
+      - step_name: save-feedback-case
+        _: "{{ {'ok': True, 'data': {'case': eval_case, 'created': True}} }}"
+    expect:
+      assert:
+        - "{{ ok == True and data['created'] == True }}"
+        - "{{ data['case'] == {'id': 'fb-case-u1-s1-2', 'kind': 'answer', 'q': 'How do retries work?', 'keywords': ['retry_policy'], 'origin': 'feedback', 'why': 'feedback: it skipped backoff'} }}"
+
+  - id: an-unknown-shared-key-is-not-found
+    input: {op: feedback_to_case, agent_id: moco, key: "case:nope", keywords: [x]}
+    mocks:
+      - {step_name: resolve-config, _: *config}
+      - {step_name: identify-caller, _: *admin}
+      - {step_name: list-shared, _: {ok: true, data: {cases: []}}}
+      - {step_name: save-feedback-case, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'not_found' }}"

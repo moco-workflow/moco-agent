@@ -228,6 +228,7 @@ into the summary (`summary_upto_turn` 8) and applied in `idle`.
 - P6: every synchronous turn must finish in ~110s; `turn_budget_sec` and the §12 table come from
   phase-0 M4.
 - Cost-limit defaults are placeholders (open question 14).
+- **Phase 4 (plan-19, design §6.17.6):** the per-route quality counters ride in the `usage_day` row, and `submit_feedback` with consent writes the feedback pool. F72 (`decided_by` counters, degraded flag, unused `turn_trace`) and F73 (no 👎 comment from the UI) are fixed there.
 
 ## 9. Done when
 

@@ -173,6 +173,11 @@ context:
   has_tools: false
   turn_blocked: false
   usage_day: {}
+  # Per-turn quality counters (§6.17.6, phase 4a): merged per route into the user's
+  # daily usage row. Control data only.
+  turn_quality: {}
+  usage_quality: {}
+  quality_answered_min_p: 0.5
   limit_hit:
   handoff_target:
   handoff_fits: false
@@ -221,6 +226,9 @@ input:
   # such sessions retire after retire_throwaway_after_idle_sec (F25). Only honoured
   # on create -- an existing session keeps what its row says.
   throwaway: false
+  # Set by agent-cli for eval-run sessions (§6.17.6, always throwaway): the turns are
+  # not curated into memory and not counted in the quality rows. Only honoured on create.
+  eval_run: false
 
 output:
   agent_id: "{{ agent_id }}"
@@ -317,6 +325,7 @@ main:
                   agent_id: "{{ agent_id }}"
                   session_id: "{{ session_id }}"
                   throwaway: "{{ bool(throwaway) }}"
+                  eval_run: "{{ bool(eval_run) and bool(throwaway) }}"
               output:
                 set:
                   - created: "{{ _ }}"
@@ -687,7 +696,7 @@ main:
               workflow:
                 ref: profile-availability
                 mode: inline
-                input: {agent_id: "{{ agent_id }}", config: "{{ config }}", profiles: "{{ profiles }}", catalog: "{{ catalog }}", has_tools: "{{ has_tools }}", agent_worker: "{{ (config.get('deployment') or {}).get('agent_worker') is True }}"}
+                input: {agent_id: "{{ agent_id }}", config: "{{ config }}", profiles: "{{ profiles }}", catalog: "{{ catalog }}", has_tools: "{{ has_tools }}", claude_agent_worker: "{{ (config.get('deployment') or {}).get('claude_agent_worker') is True }}"}
               output:
                 set:
                   - available: "{{ (_ or {}).get('available') or [] }}"
@@ -1263,6 +1272,10 @@ main:
                       tool_calls: "{{ _usage.get('tool_calls') or 0 }}"
                       tokens_in: "{{ _usage.get('tokens_in') or 0 }}"
                       tokens_out: "{{ _usage.get('tokens_out') or 0 }}"
+                # F72 (§6.10.5): who decided the route, counted per session.
+                - meta_patch: >-
+                    {{ dict(meta_patch, usage=dict(meta_patch['usage'],
+                            **({'router_' + str(router_result.get('decided_by')): 1} if router_result.get('decided_by') else {}))) }}
                 # Phase-0 measurement M4 (§12 timing table). Additive: the
                 # contract is unchanged for callers that ignore it.
                 - _sent: "{{ turn_ctx.get('sent_at') }}"
@@ -1362,9 +1375,10 @@ main:
                 - pending_exchanges: >-
                     {{ (pending_exchanges + [{'turn': turn_no, 'user': turn_ctx.get('message'), 'assistant': turn_answer,
                                               'grounded_p': (result or {}).get('grounded_p')}])[-20:]
-                       if turn_status == 'ok' else pending_exchanges }}
+                       if turn_status == 'ok' and not bool((meta or {}).get('eval_run')) else pending_exchanges }}
                 - curate_now#: >-
                     {{ (((config.get('memory') or {}).get('long_term') or {}).get('enabled') is True) and role != 'guest' and bool(pending_exchanges)
+                       and not bool((meta or {}).get('eval_run'))
                        and (len(pending_exchanges) >= int(((config.get('memory') or {}).get('long_term') or {}).get('curate_every_turns') or 4)
                             or ((router_result.get('signals') or {}).get('states_preference') or 0) >= 0.5) }}
                 - last_curated_turn: "{{ turn_no if curate_now else last_curated_turn }}"
@@ -1511,6 +1525,35 @@ main:
               on_error:
                 catch: true
 
+            # Quality (§6.17.6, phase 4a): what self-evaluation counts about this turn,
+            # merged per route into the daily row below. Counters only, never content.
+            - task_name: build-turn-quality
+              skip_if: "{{ bool((meta or {}).get('eval_run')) }}"
+              set:
+                - _qres: "{{ result if isinstance(result, dict) else {} }}"
+                - _qsteps: "{{ [x for x in ((_qres.get('trace') or {}).get('steps') or []) if isinstance(x, dict)] }}"
+                - _qcheck: "{{ ([x for x in _qsteps if x.get('state') == 'checking'] or [{}])[-1] }}"
+                - _qgp: "{{ _qres.get('grounded_p') }}"
+                - _qmin: "{{ ((config.get('decisions') or {}).get('guard') or {}).get('grounded_min_p') }}"
+                - _qap: "{{ _qcheck.get('answered_p') }}"
+                - turn_quality: >-
+                    {{ {'turns': 1,
+                        'error': 1 if turn_status == 'error' else 0,
+                        'declined': 1 if turn_status == 'declined' else 0,
+                        'setup': 1 if turn_setup else 0,
+                        'ungrounded': 1 if isinstance(_qgp, (int, float)) and isinstance(_qmin, (int, float)) and _qgp < _qmin else 0,
+                        'unanswered': 1 if isinstance(_qap, (int, float)) and _qap < quality_answered_min_p else 0,
+                        'router_default': 1 if router_result.get('decided_by') == 'default' else 0,
+                        'check_degraded': 1 if bool(_qcheck.get('check_degraded')) or any(bool(x.get('screening_degraded')) for x in _qsteps) else 0,
+                        'tool_errors': len([a for a in turn_audit if a.get('status') == 'error'])} }}
+                - _qroute: "{{ str(turn_route or 'none') }}"
+                - _qold: "{{ (usage_day or {}).get('quality') or {} }}"
+                - usage_quality: >-
+                    {{ dict(_qold, **{_qroute: {k: int((_qold.get(_qroute) or {}).get(k) or 0) + int(v)
+                                                for k, v in turn_quality.items()}}) }}
+              on_error:
+                catch: true
+
             # Cost limits: this turn's usage joins the user's daily row (§6.10.5).
             - task_name: write-usage-day
               skip_if: "{{ limit_hit is not None }}"
@@ -1528,6 +1571,7 @@ main:
                         'tokens_in': int((usage_day or {}).get('tokens_in') or 0) + int(((meta_patch or {}).get('usage') or {}).get('tokens_in') or 0),
                         'tokens_out': int((usage_day or {}).get('tokens_out') or 0) + int(((meta_patch or {}).get('usage') or {}).get('tokens_out') or 0),
                         'llm_calls': int((usage_day or {}).get('llm_calls') or 0) + int(((meta_patch or {}).get('usage') or {}).get('llm_calls') or 0),
+                        'quality': usage_quality or ((usage_day or {}).get('quality') or {}),
                         'updated_at': now().isoformat()} }}
               on_error:
                 catch: true
@@ -1535,7 +1579,7 @@ main:
             # Long-term memory (§6.4): mark what the answer used, and hand the queued
             # exchanges to the curator (detached inside `memory record`).
             - task_name: touch-used-memory
-              skip_if: "{{ not (((config.get('memory') or {}).get('long_term') or {}).get('enabled') is True) or not ((result or {}).get('used_memory') or []) }}"
+              skip_if: "{{ bool((meta or {}).get('eval_run')) or not (((config.get('memory') or {}).get('long_term') or {}).get('enabled') is True) or not ((result or {}).get('used_memory') or []) }}"
               workflow:
                 ref: agent-harness-memory/memory-store
                 mode: inline

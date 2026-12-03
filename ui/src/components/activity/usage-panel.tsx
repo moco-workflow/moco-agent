@@ -50,6 +50,11 @@ export function UsagePanel() {
   return (
     <div className="space-y-8">
       <p className="text-sm text-gray-500">Your conversations with {displayName}.</p>
+      {report.classifier_degraded && (
+        <div className="rounded-lg border border-amber-900/60 bg-amber-950/30 p-3 text-xs text-amber-300">
+          The classifier fell back to its default for most routing decisions: check that it is reachable (F72).
+        </div>
+      )}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
         {tiles.map(([label, value]) => (
           <div key={label} className="rounded-lg border border-gray-800 bg-gray-900/40 p-3">

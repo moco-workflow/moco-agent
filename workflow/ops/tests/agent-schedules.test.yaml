@@ -21,6 +21,7 @@ test_cases:
         - data:
             namespace: team
             jobs:
+              - {job: eval, schedule_id: team/agent-harness.eval, action: created, error: null}
               - {job: janitor, schedule_id: team/agent-harness.janitor, action: created, error: null}
               - {job: keep_warm, schedule_id: team/agent-harness.keep_warm, action: created, error: null}
               - {job: knowledge_refresh, schedule_id: team/agent-harness.knowledge_refresh, action: created, error: null}
@@ -40,6 +41,7 @@ test_cases:
         - data:
             namespace: team
             jobs:
+              - {job: eval, schedule_id: team/agent-harness.eval, action: updated, error: null}
               - {job: janitor, schedule_id: team/agent-harness.janitor, action: updated, error: null}
               - {job: keep_warm, schedule_id: team/agent-harness.keep_warm, action: updated, error: null}
               - {job: knowledge_refresh, schedule_id: team/agent-harness.knowledge_refresh, action: updated, error: null}
@@ -58,10 +60,10 @@ test_cases:
         - ok: false
         - error:
             code: install_failed
-            message: "jobs not installed: janitor, keep_warm, knowledge_refresh, memory_promote, tool_provider_sync, tool_stats"
+            message: "jobs not installed: eval, janitor, keep_warm, knowledge_refresh, memory_promote, tool_provider_sync, tool_stats"
             retryable: true
       assert:
-        - "{{ [j['action'] for j in data['jobs']] == ['update_failed'] * 6 }}"
+        - "{{ [j['action'] for j in data['jobs']] == ['update_failed'] * 7 }}"
         - "{{ all(j['error'] for j in data['jobs']) }}"
 
   - id: a-refused-create-is-a-per-job-error-not-a-raise
@@ -75,7 +77,7 @@ test_cases:
         - ok: false
       assert:
         - "{{ error['code'] == 'install_failed' }}"
-        - "{{ [j['action'] for j in data['jobs']] == ['failed'] * 6 }}"
+        - "{{ [j['action'] for j in data['jobs']] == ['failed'] * 7 }}"
         - "{{ all(j['error'] for j in data['jobs']) }}"
 
   - id: no-deployed-harness-means-no-namespace

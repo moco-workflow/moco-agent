@@ -1,6 +1,6 @@
 # moco agent harness — Design
 
-Status: draft v4.3 · Expands `design.draft.md` · Supersedes the architecture of
+Status: draft v4.4 · Expands `design.draft.md` · Supersedes the architecture of
 `moco-examples-internal/moco-agent` (5.7.0), which it reuses in parts (§15). Implementation
 plans: `plan-00-overview.md` onward, in this folder.
 
@@ -45,6 +45,7 @@ a few extensions on top of the harness. The old `moco-agent` becomes the first s
     - [6.14 Telemetry & feedback](#614-telemetry--feedback)
     - [6.15 Interface layer — `agent-cli`, `agent-admin`](#615-interface-layer--agent-cli-agent-admin)
     - [6.16 Maintenance — offline wfspecs](#616-maintenance--offline-wfspecs)
+    - [6.17 Evolution — the `moco-evolve` toolkit, the evolver, `agent-harness-evolve` (phase 4)](#617-evolution--the-moco-evolve-toolkit-the-evolver-agent-harness-evolve-phase-4)
   - [7. System One usage map](#7-system-one-usage-map)
     - [7.1 Where it is used](#71-where-it-is-used)
     - [7.2 `qset.route` questions](#72-qsetroute-questions)
@@ -71,6 +72,18 @@ a few extensions on top of the harness. The old `moco-agent` becomes the first s
   - [18. Testing strategy](#18-testing-strategy)
   - [19. Phasing](#19-phasing)
   - [20. Open questions](#20-open-questions)
+
+**Changes from v4.3** (phase 4 designed, 2026-11-29; plan-19)
+
+- **Self-evolution** (§6.17): the runtime is the agent's body. Build, test, publish and release
+  are moco workflows (`sys.run_test`, `sys.deploy.package.*`), exposed as the `moco-evolve`
+  toolset. An admin enables it for an agent and sets each tool `auto` or `approve`; tools run as
+  the caller, so authority stays with the platform's deploy privileges (§5.5 clarified, not
+  changed). New harness package `agent-harness-evolve`: quality counters, a consented feedback
+  pool, eval-store / eval-run, evolution proposals, capability requests, a catalog watcher. The
+  agent may improve its own harness behind gates, except a protected core.
+- `llama_index.embed` is the similarity layer for capability search, clustering and dedup;
+  System One still makes every decision (§6.17.5).
 
 **Changes from v4.2** (phase-0 measurements folded in; plan-00a §9)
 
@@ -263,14 +276,14 @@ Each of these is a constraint the design works around. Most were learned the har
 | # | Fact | Consequence |
 | --- | --- | --- |
 | P1 | `openai.chat.completions` supports `tools` / `tool_choice` and returns `tool_calls`. It streams only worker-side. | The agent loop is a workflow state machine around that activity. No token streaming reaches the client. |
-| P2 | There is no embeddings activity. Embedding happens only inside `llama_index.*`, and `index_*` takes URLs, files, sites or repos, never raw text. | Long-term memory cannot be vector-searched in v1. It uses lexical + weight + recency scoring (§6.4.5). Vector recall is phase 3 and needs a new activity (§19). **Resolved (platform, 2026-10-16):** `llama_index.index_texts` (raw texts upserted by id) and `llama_index.delete_docs`; `memory-vector` builds on them (§6.4.5). |
+| P2 | There is no embeddings activity. Embedding happens only inside `llama_index.*`, and `index_*` takes URLs, files, sites or repos, never raw text. | Long-term memory cannot be vector-searched in v1. It uses lexical + weight + recency scoring (§6.4.5). Vector recall is phase 3 and needs a new activity (§19). **Resolved (platform, 2026-10-16):** `llama_index.index_texts` (raw texts upserted by id) and `llama_index.delete_docs`; `memory-vector` builds on them (§6.4.5). `llama_index.embed` (2026-11-26) returns vectors directly, with no store. |
 | P3 | `builtin.state.*` is key/value with `topic`, `key_pattern`/`topic_pattern` filtering, `limit` and `order_by` (`key`, `last_update_time`, `topic`). There is no search. With `in_global_ns: false` the namespace becomes `<user_id>:<ns>`. | Scope is expressed by namespace, kind by key prefix. Retrieval is list-then-score in an expression, so each scope needs a bounded row count. |
 | P4 | Nothing exposes a Temporal query/update. The only way into a running workflow is an event (`emit_event`, entity start-or-signal). | Synchronous reads (UI) go through `agent-admin` against persist_state, never to the live entity. |
 | P5 | `checkpoint_policy` only works when the `state_machine` *is* the body. | `agent-session`'s body is one state machine. The turn pipeline is states of that same machine. The agent loop is a child, so it may have its own state machine. |
 | P6 | The client's `wait_for` waits 120s and the UI aborts at 130s. | Every synchronous turn must finish within ~110s. Anything longer becomes *async* (§6.12). |
 | P7 | `mode: detached` falls back to inline when a *file* is run. The CLI bundler only follows literal `workflow.ref` references. | Extensions are referenced by name and only resolve against **deployed** packages. Local development publishes to a dev stage and runs by name (§5.6); tests mock by `task_name` (§18). |
 | P8 | There is no approval primitive. HITL = persisted pending state + a later event. | One generic pending-action mechanism (§6.11). |
-| P9 | `claude_agent.query` runs on the `agent` queue and has no session resumption. `moco_tools` excludes `builtin.state`, `shell`, `claude_agent`. | Claude-based profiles re-pass context through the prompt, and are gated on the agent worker being configured. |
+| P9 | `claude_agent.query` runs on the `claude_agent` queue and has no session resumption. `moco_tools` excludes `builtin.state`, `shell`, `claude_agent`. | Claude-based profiles re-pass context through the prompt, and are gated on the agent worker being configured. |
 | P10 | The debug SSE feed (`GET /events/{trace_id}`) carries `data_log` events for `#`-suffixed variables when RabbitMQ is configured. | Optional progress channel (§11.4), never required. |
 | P11 | Secrets are short-lived. Activities take `*_secret_key` and resolve it themselves; `http.request` and `mcp.call_tool` instead take `encrypted_auth_token`, the still-encrypted, short-lived output of `builtin.secret.get`, which carries a static key or an acquired token alike (F49). | Config and definitions store secret *names*, never values. Long-lived entities never cache a secret. |
 | P12 | `typesafe.system_one` answers named `noul` (P(yes)), `choice` (label + per-label probability) and `score` (expected rubric level) questions about a text/JSON `state`. It **cannot generate text**. It runs on the base worker. Laya requires `instructions` on every question. The default timeout is 60s (cold CPU Laya). A malformed request (4xx) fails without retry. | Use it for every decision whose output is a label, a probability or a score. Anything that must *write* still needs a chat model. Only the Decision service calls it (§6.2.3). |
@@ -579,6 +592,11 @@ in DSL v2, so the key is `hook_event`; a definition's hook entries keep `event:`
 - At runtime, admins can *select* among deployed extensions (enable a profile, attach a toolset,
   change a prompt version) through `agent-admin save_config`. Users can only disable profiles
   and tighten tool permissions for themselves.
+- **Delegated deployment (phase 4, §6.17).** An agent can publish and deploy only through the
+  `moco-evolve` tools, which run as the caller and are checked by the platform's deploy
+  privileges. Enabling that toolset is how an admin delegates their deploy right to an agent, and
+  each tool's permission (`auto` / `approve`) is how much. The trust boundary above is unchanged:
+  the agent never deploys where the person it acts for could not.
 - Contract versions: deferred. While the harness and every extension ship from one repository,
   a contract change is made in one commit together with its callers, and the conformance kit
   (§18) catches mismatches. Versioning (accept current and previous major) is introduced with the
@@ -1246,7 +1264,7 @@ minus those disabled by config, minus those whose `requires` fail:
 ```yaml
 requires: {sources: true}           # at least one ready source
 requires: {tools: true}             # at least one enabled tool in its toolsets
-requires: {worker: agent}           # the agent worker is configured
+requires: {worker: claude_agent}           # the agent worker is configured
 requires: {not_guest: true}
 requires: {config: <path>}          # a config flag is true
 ```
@@ -1706,7 +1724,7 @@ per-call checks):
 | Layer | Can set | Can loosen? |
 | --- | --- | --- |
 | manifest `policy.permission` | auto / approve / deny | — (the baseline) |
-| agent config (`tools.overrides.<name>`) | any | only down to the manifest's default, and never `auto` for `write`/`external` |
+| agent config (`tools.overrides.<name>`) | any | only down to the manifest's default, and never `auto` for `write`/`external`, unless the manifest sets `policy.allow_agent_auto: true` (phase 4, §6.17.1) |
 | session grant (`tool_grant:<sid>:<name>`) | auto for this session | only if `allow_session_grant: true` |
 | guest rule | deny for `side_effects ≠ none` | no |
 | `guard check_tool_call` (per call) | escalate to approve | no |
@@ -1849,6 +1867,10 @@ They live in the `harness-builtin` toolset, which an agent opts into like any ot
   and cannot carry per-user secrets safely.
 - Activity-provider tools with fixed input (`merge_args` and a non-empty `input_template`) are
   excluded too: claude would get the raw activity without the admin's fixed values.
+- **Workflow tools are not bridged yet (F75).** Phase 4 needs them, so the builder can call
+  `evolve.validate` / `evolve.test` (§6.17.2). The `moco_tools` bridge maps activities, so a
+  `workflow` tool goes through `builtin.execute_workflow` (or an equivalent MCP tool), running as
+  the caller, and only when `auto` and credential-free, like the others.
 
 #### 6.9.13 Public interface summary
 
@@ -2324,6 +2346,152 @@ rows keyed by user** instead (usage, the tool audit, the promotion pool): contro
 counters only, never content, because a global namespace every user writes is one every user can
 read (writer implies reader).
 
+### 6.17 Evolution — the `moco-evolve` toolkit, the evolver, `agent-harness-evolve` (phase 4)
+
+Platform side: `moco-core/docs/self-evolving-runtime.md`. Plan: `plan-19-self-evolution.md`.
+
+**Idea.** The moco runtime is the agent's body and the harness its mind. Every capability is a
+workflow or an activity, and the operations that change capabilities are workflows too:
+`sys.run_test`, `sys.deploy.package.publish`, `sys.deploy.package.release`. So self-evolution
+is **ordinary agent behaviour with one more toolset**, not a new subsystem. An agent whose admin
+enabled the evolve tools evaluates itself, responds to feedback, builds, tests, registers and
+publishes workflows (its own harness included), and files a plain-language request when the
+runtime itself must grow.
+
+#### 6.17.1 The `moco-evolve` toolkit
+
+Package `moco-evolve`, deployed beside the harness. It is not an `agent-harness*` package, because
+`tool.run-workflow` refuses `agent-harness*` targets (§6.9.4). Each entry is a thin wfspec with
+`header.metadata.tool` over a sys workflow, an activity or a harness owner, imported by a `workflow`
+provider into toolset `moco-evolve`:
+
+| Tool | Wraps | side_effects | Default permission |
+| --- | --- | --- | --- |
+| `evolve.search_capabilities` | `builtin.activity.list_manifests` + `get_user_deployments` manifests, ranked by `llama_index.embed` similarity (§6.17.5) | read | auto |
+| `evolve.read_package` | `builtin.deploy.package.get_files` | read | auto |
+| `evolve.validate` | `builtin.wfspec.validate` (platform P-1) | read | auto |
+| `evolve.test` | `sys.run_test` (unit / integration suites as content) | read | auto |
+| `evolve.eval` | `eval-run` (§6.17.6) | read | auto |
+| `evolve.build` | the builder (`claude_agent.query`, devkit plugins), given `evolve.validate` / `evolve.test` as tools; async (`tool-job`) | write | approve |
+| `evolve.publish` | `sys.deploy.package.publish` (version bump; manifest from platform P-2); harness gates for `agent-harness*` targets (§6.17.4) | write | approve |
+| `evolve.release` | `sys.deploy.package.release` `deploy` / `add_targets` / `remove_targets` | write | approve |
+| `evolve.register` | `tool-provider update`: add to `import.include` and a toolset | write | approve |
+| `evolve.rollback` | re-target the previous version, `undeploy`, disable a tool | write | **auto** (tightens) |
+| `evolve.propose`, `evolve.request` | `evolution-store`, `capability-request` (§6.17.6) | write | auto |
+| `evolve.save_config` | `agent-admin save_config scope: agent` (L0) | write | approve (auto when the patch only tightens) |
+
+**Autonomy is a toolset setting.** An admin who wants full autonomy within policy sets `build`,
+`publish`, `release` and `register` to `auto` (`tools.overrides`, agent tier). These are write
+tools, which an override may not make `auto` (§6.9.7). So their manifests set
+**`policy.allow_agent_auto: true`**: the author's consent to agent-tier auto, the same pattern as
+`allow_session_grant` for user preferences. Only an agent admin can use it; a user preference never
+can. Tools without the flag keep the old rule, so this loosens nothing else. *Decided 2026-11-29 (user): admins may make these write tools `auto`.* An `auto` build skips the builder's `plan_review`
+(the plan is still recorded on the proposal); a user's own `/build` keeps it unless the admin turns
+that off too. A cautious admin leaves them on `approve`, and HITL asks per call. `approval_token`
+binds the exact args hash (§6.9.7), so the artifact approved is the artifact published.
+
+**Authority** is `__user_info__` of the caller (§4.3): the chatting user, or for a schedule the
+admin who installed it. The sys workflows check the privilege (`sys.deploy.assert_privilege`,
+platform P-3), so the agent never publishes where that person could not. This **keeps §5.5**: an
+admin delegates their deploy right by enabling the toolset. Tool rules are unchanged: a
+self-built write/external tool still defaults to `approve` (extensions tighten, never loosen).
+Workflow tools that wrap deploy get a `side_effects` floor (the F68 rule extended to kind `workflow`).
+
+#### 6.17.2 The evolver
+
+An agent definition with the `moco-evolve` toolset and the `react` profile. moco-assistant can
+carry the toolset, but a dedicated **`agent.moco-evolver`** is preferred: a narrow persona,
+separation of duties (it changes other agents rather than judging itself), and its own audit trail.
+Triggers:
+- **chat**: "build a tool that…", `/build`;
+- **schedule**: daily `evolve-scan` (§6.17.6) runs a task turn through `agent-cli` as the installing
+  admin, with the day's signal digest as the message;
+- **events**: a probation failure or an eval regression starts a task turn the same way.
+
+Claude profiles must receive `workflow` tools for the builder to call `evolve.validate` /
+`evolve.test` itself; today they get only `activity` and `mcp` tools (§6.9.12, F75).
+
+#### 6.17.3 Capability lifecycle and levels
+
+```
+ build/compose → validate → test → publish (private) → release canary (requester / eval user)
+   → eval on the canary → add_targets (audience) → register (toolset) → probation
+   failing (tool_stats flag) / eval regression → rollback (auto) → repair proposal → rebuild
+   unused N days → undeploy
+```
+
+Provenance travels in the package `manifest`: `origin` (user / scan / repair), `proposal_id`,
+`evidence`, `eval_summary`, `stage`. Agent-built packages are named `agent-<id>-x-<name>`.
+
+| Level | What evolves | How | Autonomy |
+| --- | --- | --- | --- |
+| L0 tuning | agent-tier config: `decisions.*`, `guard.*` thresholds, `persona_text`, toolsets, disabled profiles | `evolve.save_config`, checked first by counterfactual eval (§6.17.6) | auto if it tightens, else approve |
+| L1 capabilities | workflows (tools, composites, schedules), prompt-override packages, knowledge sources | the lifecycle above | per tool permission |
+| L2 harness | `agent-harness*` packages: prompts, qsets, router, context budgets, profiles, hooks, curator, loop | the same tools plus the harness gates (§6.17.4) | auto within policy, except the protected core |
+| L3 runtime | activities, workers, engine code | `evolve.request` (§6.17.6) | humans |
+
+#### 6.17.4 Harness self-improvement (L2)
+
+- **Protected core**, always approve: `access`, guard's deny / block paths, `evolution-store`, the
+  `moco-evolve` package, the autonomy settings, the authz policy files. `evolve.publish` refuses a
+  change to them unless the call was approved. Otherwise the agent could loosen its own gates.
+- **Gates** that `evolve.publish` runs, in order, for an `agent-harness*` target:
+  1. **harness-lint**: the "rules that must not be broken" (`moco-agent/CLAUDE.md`) as checks: layering
+     (§4.1), one owner per key layout, the call envelope, no model call outside `llm-invoke` / `decide`,
+     `schema_version` on rows, no secret values, the `check-packages.py` ref rules;
+  2. the suites of every touched package (`evolve.test`);
+  3. the conformance kit;
+  4. the answer and classifier evals: no regression, and a gain on the proposal's target metric;
+  5. a canary by deploy targeting (an eval user, then a canary group; sessions pick the change up at
+     their idle stop, §4.3);
+  6. promote;
+  7. auto-rollback on a regression during probation.
+- **Git stays the source of truth.** Each change is a commit on `evolve/<proposal_id>` with the
+  evidence in the message. It is published from that commit (only the touched packages are bumped,
+  and the harness version when a cross-package contract changes) and merged back on green, so
+  deployed packages never drift from the repository. This needs a git-host tool (open question 18).
+- **First targets**:
+  - F63 thresholds (`decisions.memory.same_min_p`, the router preference threshold) tuned from the
+    plan-18 step-9 classifier eval, which the agent runs itself;
+  - F46: keep `check_output` only if it separates;
+  - prompt wordings A/B tested by canary;
+  - failure clusters (F69-style) turned into repairs.
+
+#### 6.17.5 Similarity — `llama_index.embed`
+
+Stateless vectors for arbitrary text (≤ 500 per call, `normalize` for cosine = dot product, tagged
+`premium`). Cosine similarity runs in a `set` with `np`. **Embeddings retrieve, cluster and
+pre-filter; every label / score decision still goes to System One** (§7): embed to narrow the
+candidates, confirm with `decide`. That also takes load off the CPU classifier (F46). Model:
+`models.embedding`. Caches are keyed by model and listing hash, and re-embedded when either changes.
+
+Uses:
+- **capability search**: tool and activity descriptions embedded once per listing hash;
+- **clustering** the scan's signals: consented 👎 cases, decline messages, tool errors, requests;
+- **dedup** of proposals and requests (top-k, then a System One `same` confirm);
+- **memory** (L2 targets): a pre-filter before `qset.memory.match` (F63), tombstone matching by
+  vector (F64);
+- **eval**: answer ↔ reference similarity as an extra score;
+- **tool pre-selection**: a large toolset ranked before `qset.tools`, which keeps the ≤ 10-question cap.
+
+#### 6.17.6 Harness modules — package `agent-harness-evolve`
+
+| wfspec | Role |
+| --- | --- |
+| quality counters (agent-session, E0) | the turn's counts, merged per route into the `quality` map of the user's existing daily row `usage_day:<day>:<uid>` (global `agent.<id>.usage`, owned by agent-session, read at turn start for cost limits): turns, errors, declined, setup answers, ungrounded (`grounded_p < decisions.guard.grounded_min_p`), unanswered (`answered_p < 0.5`), `router_default` (the classifier fell back), `check_degraded`, tool errors. One read and one write the turn already did; control data only (F50). The router's `decided_by` is also counted per session in `meta.usage` (`router_<decider>`, F72) |
+| feedback (session-store `submit_feedback`, E0) | daily counters `feedback_day:<day>:<uid>` (global `agent.<id>.usage`: up, down, implicit_down, shared; a re-rating moves the count). A 👎 the user marks **"share to improve"** is copied as `case:<uid>:<sid>:<turn>` (question, answer, comment, route, source titles) into global `agent.<id>.feedback-pool`, deleted with the session; `session-store list_shared` (admin) lists them. Without consent, only counts cross users |
+| `eval-store` | eval cases as data: `eval_case:<id>` `{kind: answer|decline|chat|tool, query, expect: {keywords, must_cite, must_decline, rubric}, origin: seed|feedback|proposal}`, seeded from `eval/answers/answer-set.yaml`; `eval_run:<ts>` results with per-case diffs |
+| `eval-run` | one turn per case through `agent-cli` with **`eval_run: true`** (a throwaway session whose turns are not curated into memory and not counted in quality, but do count for cost), as the caller; scores = the answer-set rules (citations + keyword coverage, decline phrasing, no citations for chat) + `qset.eval.judge` through `decide_many`, one request per answered case (F44), fallback none; regressions / improvements against the previous run. `eval-run-all` is the nightly schedule target (installed paused) over agents with `evolution.eval.enabled`. Scoring a *candidate* config needs an admin eval-override tier (session overrides allow only model, temperature and disabled profiles: F79, phase 4c); embedding similarity is later |
+| `evolution-store` | `proposal:<id>` rows `{kind: config_patch|knowledge_gap|lesson|prompt_patch|new_capability|repair_capability|harness_change|capability_request, rationale, evidence, patch, prior, eval: {baseline, candidate}, artifacts}`; states `proposed → approved → applying → applied → verified | rolled_back`, and `rejected | expired`; `prior` is the rollback value. Memory proposals keep their own path (`memory-promote`) |
+| `evolve-scan` | daily schedule: reads the quality rows, `tool_stats`, the feedback pool, eval regressions and open requests; clusters them (§6.17.5); sends the digest to the evolver as a task turn |
+| `capability-request` | `request:<slug>` rows `{problem, user_stories, proposed_contract: {activity_type, input_schema, output_schema, side_effects, worker_type}, evidence, votes, requesters}`; states `open → triaged → accepted → delivered | declined`; dedup by embedding + System One; drafted with `prompt.evolve.request`. Triggers: builder `VERDICT: infeasible`, no tool matched, decline clusters. Sink: the admin UI queue |
+| `catalog-watch` | daily: compares the `list_manifests` hash; on change re-checks open requests, marks them `delivered`, notifies the requesters' sessions, re-queues blocked `new_capability` proposals |
+
+Immediate per-user response stays in the session: a 👎 with a comment runs the curator with the
+correction (a user-scope lesson, §6.4.6), so that user sees the change now; the scan handles the
+agent-wide change. The UI gets an **Evolution** area (`admin.evolution`): Health, Proposals,
+Capabilities (stage, provenance, probation), Requests, and a weekly changelog.
+
 ---
 
 ## 7. System One usage map
@@ -2400,6 +2568,12 @@ promotion merges, episode digests, titles, claude and builder work.
 | `agent.<id>.usage` | `usage_day:<yyyy-mm-dd>:<uid>` | `usage` | agent-session (cost limits, §6.10.5; counters, global for the janitor's rollup) |
 | `agent.<id>.tool-audit` | `tool_audit:<uid>:<sid>` | `tool-audit` | session-store (slim audit copy for tool-stats-rollup, §6.9.11) |
 | `agent.<id>.memory-pool` | `pool:<uid>:<mem key>` | `memory-pool` | memory-store (opt-in promotion pool, §6.16) |
+| `agent.<id>.usage` | `feedback_day:<yyyy-mm-dd>:<uid>` | `feedback-day` | session-store (feedback counters, §6.17.6). The `usage_day` row above also carries the per-route `quality` counters |
+| `agent.<id>.feedback-pool` | `case:<uid>:<sid>:<turn>` | `feedback-case` | session-store (consented 👎 cases only, §6.17.6) |
+| `agent.<id>.evolve` | `eval_case:<id>`, `eval_run:<ts>` | `eval` | eval-store (phase 4) |
+|  | `proposal:<id>` | `evolution-proposal` | evolution-store (phase 4) |
+|  | `request:<slug>` | `capability-request` | capability-request (phase 4) |
+|  | `catalog_hash`, `embed_cache:<model>:<hash>` | `evolve-cache` | catalog-watch / `evolve.search_capabilities` |
 | `<uid>:agent.<id>` | `config` (one row, as above) | `config` | agent-config (user tier) |
 |  | `mem:<kind>:<slug>`, `mem-tombstone:<hash>` | `memory` | memory-store (user scope, incl. profile and episodes) |
 |  | `tool:<name>`, `tool_provider:<name>` | `tool`, `tool-provider` | tool-registry / tool-provider (user-installed, phase 3) |
@@ -2603,7 +2777,7 @@ in §5.2. Its package contains:
 - Timeouts derive from the `budget_sec` it is given: agent-side = `budget_sec − 10s`, activity
   = `budget_sec − 5s`. A partial result on timeout is `ok` with a note. `grounded = sources
   non-empty`. `estimated_sec: 80`.
-- `requires: {worker: agent, config: subagents.claude.enabled, not_guest: true}`. It is reached
+- `requires: {worker: claude_agent, config: subagents.claude.enabled, not_guest: true}`. It is reached
   by routing (the router offers it for web / open-ended questions) or by `/claude`. `rag`'s
   decline message points users there. It is not a handoff target: it would not fit after a rag
   run (§6.8.4).
@@ -2760,6 +2934,7 @@ harness.
 | **0 · Walking skeleton + measurements** | `agent-cli` (with `message_id`) → `agent-session` (init, idle, one turn state chain, delivering, idle checkpoint, retire, upgrade-on-idle) → one profile, no router → `agent-loop` without tools → `llm-invoke`; `session-store` (`create`, `get`, `commit_turn`); config = harness defaults + definition only, no stored tiers; deployed to a dev stage. Plus the measurement spikes M1–M6 (below) | a two-turn conversation on the dev stage survives a worker restart and a redeploy with identical persisted rows; M1–M6 are recorded and §7.3, §12 and the pre-filter sizes are updated from them — **done** (v4.3) |
 | **1 · Harness core** | `access`, agent-registry + definitions, config tiers, `llm-invoke`, `decide`, prompt manager, full session runtime + turn pipeline, conversation compaction, usage accounting, context manager with built-in providers, router pipeline, agent loop (no tools), `chat` + `rag` profiles, knowledge (pgvector), `guard` (screen, output), agent-cli, agent-admin (agents, config, sessions, knowledge), conformance kit for profiles, answer evaluation set | moco-assistant reaches parity with the old rag path on the answer evaluation set; the old UI works; a minimal second agent runs with no harness change |
 | **2 · Tools, memory, HITL, operations** | tools manager (registry + lifecycle, toolsets, four-layer policy incl. user credentials and session grants, selector, executor incl. artifacts, `harness-builtin` tools), tool-calling loop, `react` profile, HITL, long-term memory (profile, fact, lesson; curator; recall; `memory` profile; forget), feedback, cost limits, three hooks, `kind: wfspec` profiles (`claude`), explicit handoff, `source.<kind>` wfspec retrievers, custom context providers, **scheduler + janitor + retention + tool-stats rollup** | approve-and-resume survives a session retire; the curator dedups a repeated lesson with no chat-model call; ops-assistant built with no new logic wfspecs; the janitor retires a session whose entity was killed |
+| **4 · Self-evolution** (§6.17, plan-19) | 4a quality rows, feedback pool, eval-store / eval-run; 4b the `moco-evolve` toolkit (all writes on `approve`), workflow tools for claude profiles, builder v2, capability requests + catalog watch; 4c evolution-store, `evolve-scan`, the evolver agent, canary and probation, `auto` by admin choice; 4d harness self-improvement (harness-lint, protected core, `evolve/` branches); 4e composites (P-5), the tool-chain compiler, retirement, platform-telemetry repair | the evolver builds, tests, publishes, canaries and registers a tool with no human step when its admin set the tools to `auto`, and cannot publish at all with the toolset off; an injected bad threshold is found, fixed with eval evidence and verified; an F63 threshold change passes the harness gates and merges back to git |
 | **3 · Scale-out** | job manager + `builder`, async tools, episodic memory, promotion, knowledge refresh, per-user tool preferences, MCP tool providers (on `mcp.list_tools`, P14), the deferred hook events, `plan_execute` as a `kind: wfspec` profile, vector recall (needs platform work), private-table naming migration, progress channel | — |
 
 **Phase-0 measurements.** Each one decides a number that later phases would otherwise guess.
@@ -2774,7 +2949,8 @@ harness.
 | M6 | idle-checkpoint continue-as-new with a queued message and an open pending summary | that nothing in memory is lost across the checkpoint |
 
 **Platform work this design wants** (not blocking v1): compare-and-set on `builtin.state.set_state` (P15); a server endpoint to signal a running
-workflow. (`llama_index.index_texts` / `delete_docs` for raw text, which vector recall needed,
+workflow. Phase 4 needs P-1 … P-6 of `moco-core/docs/self-evolving-runtime.md` (P-1 runtime
+validate, P-2 server-side manifest extraction and P-3 deploy authorization block it). (`llama_index.index_texts` / `delete_docs` for raw text, which vector recall needed,
 shipped in moco-core on 2026-10-16.)
 
 ## 20. Open questions
@@ -2820,3 +2996,14 @@ shipped in moco-core on 2026-10-16.)
     organisation's data policy before phase 2 ships retention.
 16. **Scheduler ownership.** Resolved (2026-10-15): schedules became platform work (P13), and the
     harness's `agent-scheduler` entity was retired in favour of them (§6.16).
+17. **Eval-user identity** (§6.17.6). `eval-run` needs a user that is neither a real user (its
+    sessions would pollute their memory and usage) nor an admin. A dedicated account per
+    deployment, guest-like but with tools? Who owns it?
+18. **Git host for harness changes** (§6.17.4). Harness self-improvement commits to
+    `evolve/<proposal_id>` and merges on green. Through which tool (an MCP provider or
+    `http.request` to the git host), with whose credential, and who may merge?
+19. **Retirement policy.** After how long unused is an agent-built package undeployed, and is a
+    user's own private capability exempt?
+20. **Cross-agent capabilities.** A capability one agent built is discoverable by every agent
+    whose admin can see the package. Should the registry share it by default, or only after
+    promotion?

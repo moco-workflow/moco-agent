@@ -1,0 +1,330 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# EVAL-STORE — the only wfspec that knows how eval cases and runs are stored
+# (design §6.17.6, plan-19 step 4)
+# ================================================================================
+#
+#   mode             in                                   data out
+#   ──────────────── ──────────────────────────────────── ─────────────────────────
+#   list_cases       include_disabled?                    {cases}
+#   save_case        case {id, kind, q, keywords?, why?,  {case, created}
+#                    origin?}
+#   seed             cases                                {added: [id]}
+#   set_case_status  id, to: active|disabled              {case}
+#   record_run       run                                  {run_id}
+#   list_runs        limit?                               {runs}  (newest first)
+#
+# Every mode takes `config` (the agent's resolved config) and is ADMIN ONLY: cases
+# can carry shared feedback exchanges, and runs drive the agent.
+#
+# Rows, GLOBAL namespace `agent.<agent_id>.evolve` (every row carries schema_version):
+#   eval_case:<id>   topic eval-case   {id, kind: answer|decline|chat, q, keywords, why,
+#                                       origin: seed|feedback|manual, status, created_at,
+#                                       updated_at, updated_by}
+#   eval_run:<id>    topic eval-run    {run_id, agent_id, started_at, finished_at, summary,
+#                                       cases: [...], regressions: [id], by}
+# A run id sorts by time (`r<yyyymmddHHMMSS><4 hex>`), so the newest runs are the
+# last keys.
+#
+# ROW STATE MACHINE on eval_case.status: active <-> disabled. A transition to the
+# current status is invalid_state, never a silent overwrite.
+#
+# PROTECTION: a global namespace is open to every writer until it is protected
+# (moco-core docs/state-permissions.md). The admin check here is the harness's
+# rule; protecting `agent.<id>.evolve` for its admins is plan-19's open item (F78).
+# ================================================================================
+
+header:
+  schema_version: 2.0.0
+  workflow_name: eval-store
+
+context:
+  valid_modes: ["list_cases", "save_case", "seed", "set_case_status", "record_run", "list_runs"]
+  write_modes: ["save_case", "seed", "set_case_status", "record_run"]
+  valid_kinds: ["answer", "decline", "chat"]
+  valid_origins: ["seed", "feedback", "manual"]
+  status_transitions:
+    active: ["disabled"]
+    disabled: ["active"]
+  agent_id_pattern: "^[a-z][a-z0-9-]{1,31}$"
+  case_id_pattern: "^[a-z0-9][a-z0-9_-]{0,63}$"
+  q_chars: 2000
+  why_chars: 500
+  max_keywords: 10
+  max_runs_listed: 30
+  schema_version: 1
+  supported_schema_versions: [1]
+  ok: false
+  data:
+  error:
+  role:
+  proceed: false
+  case_keys: []
+  case_rows: []
+  current:
+  new_row:
+  seed_new: []
+  run_keys: []
+  run_rows: []
+
+input:
+  mode: list_cases
+  agent_id:
+  config: {}
+  include_disabled: false
+  case: {}
+  cases: []
+  id:
+  to:
+  run: {}
+  limit: 10
+
+output:
+  ok: "{{ ok }}"
+  data: "{{ data }}"
+  error: "{{ error }}"
+
+main:
+  tasks:
+    - task_name: reject-unknown-mode
+      raise:
+        if: "{{ mode not in valid_modes }}"
+        type: error
+        error_type: AbortError
+        message: "eval-store: invalid mode '{{ mode }}'. Must be one of: {{ ', '.join(valid_modes) }}"
+
+    - task_name: check-input
+      set:
+        - aid: '{{ str(agent_id or "").strip() }}'
+        - namespace: "{{ 'agent.' + aid + '.evolve' }}"
+        - uid: "{{ str(__user_info__.get('user_id')) }}"
+        - access_lists: "{{ (config or {}).get('access') or {} }}"
+        - _bad: "{{ None if re.match(agent_id_pattern, aid) else 'agent_id must match ' + agent_id_pattern }}"
+        - proceed: "{{ _bad is None }}"
+        - error: "{{ None if _bad is None else {'code': 'invalid_input', 'message': _bad, 'retryable': False} }}"
+
+    - task_name: identify-caller
+      skip_if: "{{ not proceed }}"
+      workflow:
+        ref: agent-harness-foundation/access
+        mode: inline
+        input: {mode: identify, agent_id: "{{ aid }}", definition_access: "{{ access_lists }}"}
+      output:
+        set:
+          - role: "{{ ((_ or {}).get('data') or {}).get('role') }}"
+
+    - task_name: check-admin
+      skip_if: "{{ not proceed }}"
+      set:
+        - proceed: "{{ role == 'admin' }}"
+        - error: "{{ None if role == 'admin' else {'code': 'forbidden', 'message': 'evaluation is for admins', 'retryable': False} }}"
+
+    # ══════════════════════════════════════════════════════════════════════
+    # CASES
+    # ══════════════════════════════════════════════════════════════════════
+    # list_states returns keys only; each row is read (an agent has tens of cases).
+    - task_name: list-case-keys
+      skip_if: "{{ not proceed or mode not in ['list_cases', 'seed'] }}"
+      activity:
+        type: builtin.state.list_states
+        input: {in_global_ns: true, namespace: "{{ namespace }}", key_pattern: "eval_case:*"}
+      output:
+        set:
+          - case_keys: "{{ [r.get('key') for r in (_ or []) if isinstance(r, dict) and r.get('key')] }}"
+
+    - task_name: read-case-rows
+      skip_if: "{{ not proceed or mode not in ['list_cases', 'seed'] or not case_keys }}"
+      loop:
+        in: "{{ case_keys }}"
+        foreach: case_key
+        do:
+          task_name: read-case-row
+          activity:
+            type: builtin.state.get_state
+            input: {in_global_ns: true, namespace: "{{ namespace }}", key: "{{ case_key }}"}
+      output:
+        set:
+          - case_rows: "{{ [v for v in (_ or []) if isinstance(v, dict)] }}"
+
+    - task_name: shape-list-cases
+      skip_if: "{{ not proceed or mode != 'list_cases' }}"
+      set:
+        - ok: true
+        - data: >-
+            {{ {'cases': sorted([c for c in case_rows
+                                 if c.get('schema_version') in supported_schema_versions
+                                 and (include_disabled or c.get('status') == 'active')],
+                                key=lambda c: str(c.get('id')))} }}
+
+    # One case, normalised; the same rules for save_case and every seeded case.
+    - task_name: read-current-case
+      skip_if: "{{ not proceed or mode not in ['save_case', 'set_case_status'] }}"
+      activity:
+        type: builtin.state.get_state
+        input:
+          in_global_ns: true
+          namespace: "{{ namespace }}"
+          key: "eval_case:{{ str((case or {}).get('id') if mode == 'save_case' else id or '').strip() }}"
+      output:
+        set:
+          - current: "{{ _ if isinstance(_, dict) else None }}"
+
+    - task_name: plan-save-case
+      skip_if: "{{ not proceed or mode != 'save_case' }}"
+      set:
+        - _c: "{{ case if isinstance(case, dict) else {} }}"
+        - _id: "{{ str(_c.get('id') or '').strip() }}"
+        - _kw: "{{ [str(k)[:60] for k in (_c.get('keywords') or []) if str(k).strip()][:max_keywords] }}"
+        - _origin: "{{ _c.get('origin') or (current or {}).get('origin') or 'manual' }}"
+        - _problem: >-
+            {{ 'case id must match ' + case_id_pattern if not re.match(case_id_pattern, _id) else
+               'kind must be one of ' + ', '.join(valid_kinds) if _c.get('kind') not in valid_kinds else
+               'q (the question) is required' if not str(_c.get('q') or '').strip() else
+               'origin must be one of ' + ', '.join(valid_origins) if _origin not in valid_origins else
+               'an answer case needs keywords' if _c.get('kind') == 'answer' and not _kw else None }}
+        - _now: "{{ now().isoformat() }}"
+        - new_row: >-
+            {{ None if _problem else
+               {'schema_version': schema_version, 'id': _id, 'kind': _c['kind'],
+                'q': str(_c['q']).strip()[:q_chars], 'keywords': _kw,
+                'why': str(_c.get('why') or '')[:why_chars], 'origin': _origin,
+                'status': (current or {}).get('status') or 'active',
+                'created_at': (current or {}).get('created_at') or _now, 'updated_at': _now, 'updated_by': uid} }}
+        - error: "{{ {'code': 'invalid_input', 'message': _problem, 'retryable': False} if _problem else None }}"
+        - proceed: "{{ _problem is None }}"
+
+    - task_name: write-case
+      skip_if: "{{ not proceed or mode != 'save_case' }}"
+      activity:
+        type: builtin.state.set_state
+        input: {in_global_ns: true, namespace: "{{ namespace }}", key: "eval_case:{{ new_row['id'] }}", value: "{{ new_row }}", topic: eval-case}
+
+    - task_name: shape-save-case
+      skip_if: "{{ not proceed or mode != 'save_case' }}"
+      set:
+        - ok: true
+        - data: "{{ {'case': new_row, 'created': current is None} }}"
+
+    # Seeding adds only ids not stored yet: an admin's edits and disables survive
+    # a re-seed. Invalid seed cases are skipped, not fatal.
+    - task_name: plan-seed
+      skip_if: "{{ not proceed or mode != 'seed' }}"
+      set:
+        - _have: "{{ set(str(c.get('id')) for c in case_rows) }}"
+        - _now: "{{ now().isoformat() }}"
+        - seed_new: >-
+            {{ [{'schema_version': schema_version, 'id': str(c.get('id')).strip(), 'kind': c.get('kind'),
+                 'q': str(c.get('q')).strip()[:q_chars],
+                 'keywords': [str(k)[:60] for k in (c.get('keywords') or []) if str(k).strip()][:max_keywords],
+                 'why': str(c.get('why') or '')[:why_chars], 'origin': 'seed', 'status': 'active',
+                 'created_at': _now, 'updated_at': _now, 'updated_by': uid}
+                for c in (cases or []) if isinstance(c, dict)
+                and re.match(case_id_pattern, str(c.get('id') or '').strip())
+                and c.get('kind') in valid_kinds and str(c.get('q') or '').strip()
+                and (c.get('kind') != 'answer' or c.get('keywords'))
+                and str(c.get('id')).strip() not in _have] }}
+
+    - task_name: write-seed-cases
+      skip_if: "{{ not proceed or mode != 'seed' or not seed_new }}"
+      loop:
+        in: "{{ seed_new }}"
+        foreach: seed_row
+        do:
+          task_name: write-seed-case
+          activity:
+            type: builtin.state.set_state
+            input: {in_global_ns: true, namespace: "{{ namespace }}", key: "eval_case:{{ seed_row['id'] }}", value: "{{ seed_row }}", topic: eval-case}
+
+    - task_name: shape-seed
+      skip_if: "{{ not proceed or mode != 'seed' }}"
+      set:
+        - ok: true
+        - data: "{{ {'added': [c['id'] for c in seed_new]} }}"
+
+    - task_name: plan-case-status
+      skip_if: "{{ not proceed or mode != 'set_case_status' }}"
+      set:
+        - _st: "{{ (current or {}).get('status') }}"
+        - _problem: >-
+            {{ ('not_found', 'no eval case ' + str(id)) if current is None else
+               ('invalid_input', 'to must be active or disabled') if to not in status_transitions else
+               ('invalid_state', 'eval case ' + str(id) + ' is ' + str(_st) + ', cannot become ' + str(to))
+                 if to not in status_transitions.get(_st, []) else None }}
+        - new_row: "{{ None if _problem else dict(current, status=to, updated_at=now().isoformat(), updated_by=uid) }}"
+        - error: "{{ {'code': _problem[0], 'message': _problem[1], 'retryable': False} if _problem else None }}"
+        - proceed: "{{ _problem is None }}"
+
+    - task_name: write-case-status
+      skip_if: "{{ not proceed or mode != 'set_case_status' }}"
+      activity:
+        type: builtin.state.set_state
+        input: {in_global_ns: true, namespace: "{{ namespace }}", key: "eval_case:{{ new_row['id'] }}", value: "{{ new_row }}", topic: eval-case}
+
+    - task_name: shape-case-status
+      skip_if: "{{ not proceed or mode != 'set_case_status' }}"
+      set:
+        - ok: true
+        - data: "{{ {'case': new_row} }}"
+
+    # ══════════════════════════════════════════════════════════════════════
+    # RUNS
+    # ══════════════════════════════════════════════════════════════════════
+    - task_name: plan-record-run
+      skip_if: "{{ not proceed or mode != 'record_run' }}"
+      set:
+        - _r: "{{ run if isinstance(run, dict) else {} }}"
+        - _run_id: "{{ 'r' + now().strftime('%Y%m%d%H%M%S') + str(uuid4()).replace('-', '')[:4] }}"
+        - new_row: >-
+            {{ None if not isinstance(_r.get('cases'), list) else
+               dict(_r, schema_version=schema_version, run_id=_run_id, agent_id=aid, by=uid,
+                    recorded_at=now().isoformat()) }}
+        - error: "{{ None if new_row else {'code': 'invalid_input', 'message': 'run needs a cases list', 'retryable': False} }}"
+        - proceed: "{{ new_row is not None }}"
+
+    - task_name: write-run
+      skip_if: "{{ not proceed or mode != 'record_run' }}"
+      activity:
+        type: builtin.state.set_state
+        input: {in_global_ns: true, namespace: "{{ namespace }}", key: "eval_run:{{ new_row['run_id'] }}", value: "{{ new_row }}", topic: eval-run}
+
+    - task_name: shape-record-run
+      skip_if: "{{ not proceed or mode != 'record_run' }}"
+      set:
+        - ok: true
+        - data: "{{ {'run_id': new_row['run_id']} }}"
+
+    # Run ids sort by time: the listing's own order and limit give the newest.
+    - task_name: list-run-keys
+      skip_if: "{{ not proceed or mode != 'list_runs' }}"
+      activity:
+        type: builtin.state.list_states
+        input:
+          in_global_ns: true
+          namespace: "{{ namespace }}"
+          key_pattern: "eval_run:*"
+          order_by: key
+          order_direction: desc
+          limit: "{{ max(1, min(int(limit or 10), max_runs_listed)) }}"
+      output:
+        set:
+          - run_keys: "{{ [r.get('key') for r in (_ or []) if isinstance(r, dict) and r.get('key')] }}"
+
+    - task_name: read-run-rows
+      skip_if: "{{ not proceed or mode != 'list_runs' or not run_keys }}"
+      loop:
+        in: "{{ run_keys }}"
+        foreach: run_key
+        do:
+          task_name: read-run-row
+          activity:
+            type: builtin.state.get_state
+            input: {in_global_ns: true, namespace: "{{ namespace }}", key: "{{ run_key }}"}
+      output:
+        set:
+          - run_rows: "{{ [v for v in (_ or []) if isinstance(v, dict)] }}"
+
+    - task_name: shape-list-runs
+      skip_if: "{{ not proceed or mode != 'list_runs' }}"
+      set:
+        - ok: true
+        - data: "{{ {'runs': run_rows} }}"

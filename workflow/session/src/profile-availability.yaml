@@ -6,7 +6,7 @@
 #   in                                         out
 #   ────────────────────────────────────────── ────────────────────────────────────
 #   config, profiles, catalog, has_tools?,     {available: [{name, route_description,
-#   agent_worker?                                examples, needs_rewrite, requires}],
+#   claude_agent_worker?                                examples, needs_rewrite, requires}],
 #                                               unavailable: {name: reason}, role}
 #
 # The router is never offered a profile that cannot run. `config.profiles` (already
@@ -17,7 +17,7 @@
 #   no_sources    requires.sources and the catalog is empty
 #   no_tools      requires.tools and no tool is offerable to this caller (the session
 #                 asks tool-policy resolve in preparing)
-#   no_worker     requires.worker: agent and the agent worker is not configured
+#   no_worker     requires.worker: claude_agent and the agent worker is not configured
 #   config_off    requires.config: <dotted path> is not truthy in config
 # The caller's role comes from `access identify`, the same lists `authorize` uses.
 # ================================================================================
@@ -32,7 +32,7 @@ input:
   profiles: {}
   catalog: []
   has_tools: false
-  agent_worker: false
+  claude_agent_worker: false
 
 output:
   available: "{{ available }}"
@@ -65,7 +65,7 @@ main:
                     'guest' if role == 'guest' and (p not in _guest_ok or (profiles[p].get('requires') or {}).get('not_guest')) else
                     'no_sources' if (profiles[p].get('requires') or {}).get('sources') and not catalog else
                     'no_tools' if (profiles[p].get('requires') or {}).get('tools') and not has_tools else
-                    'no_worker' if (profiles[p].get('requires') or {}).get('worker') == 'agent' and not agent_worker else
+                    'no_worker' if (profiles[p].get('requires') or {}).get('worker') == 'claude_agent' and not claude_agent_worker else
                     'config_off' if (profiles[p].get('requires') or {}).get('config') and not _flags.get(p) else None)
                 for p in _order} }}
         - available: >-

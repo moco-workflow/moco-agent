@@ -29,7 +29,7 @@ context:
     admin: agent-harness/agent-admin
   packages: [agent-harness, agent-harness-admin, agent-harness-foundation, agent-harness-prompts,
              agent-harness-session, agent-harness-loop, agent-harness-tools, agent-harness-knowledge,
-             agent-harness-memory, agent-harness-jobs, agent-harness-ops]
+             agent-harness-memory, agent-harness-jobs, agent-harness-ops, agent-harness-evolve]
   default_agent_id: skeleton
   info: {}
 

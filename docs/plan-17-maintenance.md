@@ -147,6 +147,7 @@ wait for the phase-2 janitor.
 - Listing every user's namespaces is O(users); the cursor spreads it across runs. A platform list
   API with prefix paging would help.
 - Retention and cost defaults are placeholders (open questions 14, 15).
+- **Phase 4 (plan-19):** new schedules `eval` (nightly, installed paused), `evolve-scan` and `catalog-watch` (daily). An evolution schedule runs as its installer, so the evolve tools re-check that person's deploy privilege at call time (platform P-3, F74).
 
 ## 9. Done when
 

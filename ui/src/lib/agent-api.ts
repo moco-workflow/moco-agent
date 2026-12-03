@@ -37,6 +37,9 @@ import type {
   SaveConfigResult,
   SessionSummary,
   SourceScope,
+  QualityReport,
+  EvalRun,
+  SharedFeedbackCase,
 } from '@/types/admin';
 
 /**
@@ -390,10 +393,17 @@ export function resolveMemory(
 
 // ── Answer feedback ───────────────────────────────────────────────────────
 
+/** What a 👎 may carry: why, and consent to share the exchange (design §6.17.6). */
+export interface FeedbackDetail {
+  comment?: string;
+  /** Copy the question and answer into the agent's feedback pool, which every user can read. */
+  share?: boolean;
+}
+
 /** A rating of one turn's answer. A 👎 also lowers the memory items that answer used. */
 export function submitFeedback(
   agentId: string,
-  request: { sessionId: string; turn: number; rating: 'up' | 'down'; comment?: string },
+  request: { sessionId: string; turn: number; rating: 'up' | 'down' } & FeedbackDetail,
   token: string | null | undefined
 ): Promise<unknown> {
   return admin(
@@ -404,6 +414,7 @@ export function submitFeedback(
       turn: request.turn,
       rating: request.rating,
       ...(request.comment && { comment: request.comment }),
+      ...(request.rating === 'down' && request.share && { share: true }),
     },
     token
   );
@@ -616,6 +627,48 @@ export function answerJob(
 }
 
 /** The caller's own usage with this agent, plus the deployment's per-tool stats. */
+// ── Self-evolution (design §6.17.6, phase 4a; admins only) ────────────────
+
+export function qualityReport(
+  agentId: string,
+  days: number,
+  token: string | null | undefined,
+  signal?: AbortSignal
+): Promise<QualityReport> {
+  return admin('quality_report', agentId, { days }, token, { signal });
+}
+
+export function listEvalRuns(
+  agentId: string,
+  limit: number,
+  token: string | null | undefined,
+  signal?: AbortSignal
+): Promise<{ runs: EvalRun[] }> {
+  return admin('list_eval_runs', agentId, { limit }, token, { signal });
+}
+
+/** Starts eval-run in the background; the run shows up in listEvalRuns when it ends. */
+export function runEval(agentId: string, token: string | null | undefined): Promise<{ started: boolean }> {
+  return admin('run_eval', agentId, {}, token);
+}
+
+export function listSharedFeedback(
+  agentId: string,
+  token: string | null | undefined,
+  signal?: AbortSignal
+): Promise<{ cases: SharedFeedbackCase[] }> {
+  return admin('list_shared_feedback', agentId, { limit: 20 }, token, { signal });
+}
+
+/** Turn a shared 👎 into an eval case; an answer case needs the keywords a good answer contains. */
+export function feedbackToCase(
+  agentId: string,
+  request: { key: string; kind: 'answer' | 'decline'; keywords: string[] },
+  token: string | null | undefined
+): Promise<unknown> {
+  return admin('feedback_to_case', agentId, request, token);
+}
+
 export function usageReport(
   agentId: string,
   token: string | null | undefined,

@@ -3,6 +3,7 @@ import { MessageBubble } from './message-bubble';
 import { TypingIndicator } from './typing-indicator';
 import type { ChatMessage, PendingDecision } from '@/types/chat';
 import type { TurnProgress } from '@/lib/progress-stream';
+import type { FeedbackDetail } from '@/lib/agent-api';
 
 interface MessageListProps {
   messages: ChatMessage[];
@@ -10,7 +11,7 @@ interface MessageListProps {
   /** The turn in flight's latest stage, for the typing indicator. */
   progress?: TurnProgress | null;
   onRespond?: (decision: PendingDecision) => Promise<void>;
-  onRate?: (messageId: string, rating: 'up' | 'down') => Promise<void>;
+  onRate?: (messageId: string, rating: 'up' | 'down', detail?: FeedbackDetail) => Promise<void>;
   /** Ask a setup-failed question again (F70). */
   onRetry?: (messageId: string) => Promise<void>;
 }
@@ -33,7 +34,7 @@ export function MessageList({ messages, isLoading, progress = null, onRespond, o
           key={msg.id}
           message={msg}
           onRespond={i === messages.length - 1 && !isLoading ? onRespond : undefined}
-          onRate={onRate ? (rating) => onRate(msg.id, rating) : undefined}
+          onRate={onRate ? (rating, detail) => onRate(msg.id, rating, detail) : undefined}
           onRetry={onRetry && !isLoading ? () => onRetry(msg.id) : undefined}
         />
       ))}

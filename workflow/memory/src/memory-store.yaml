@@ -14,7 +14,7 @@
 #   touch                 keys (user scope)                         {touched: [key]}
 #   retire                scope, key, reason?                       {item}
 #   resolve_conflict      scope, key, to: active|retired            {item}
-#   feedback              scope, key, delta (negative events, ≥ 1)  {item}
+#   feedback              scope, key, delta (weight of the negative event, > 0; implicit 0.5)  {item}
 #   tombstone             statement                                 {hash}
 #   list_tombstones       —                                         {hashes: [hex]}
 #   agent_scope_snapshot  —                                         {version, items}
@@ -425,7 +425,7 @@ main:
                    ('invalid_input', 'status must be active or conflicted') if mode == 'save' and _status_in not in ['active', 'conflicted'] else
                    ('invalid_input', 'to must be active or retired') if mode == 'resolve_conflict' and to not in ['active', 'retired'] else
                    ('invalid_state', mkey + ' is ' + str(_st) + ', not conflicted') if mode == 'resolve_conflict' and _st != 'conflicted' else
-                   ('invalid_input', 'delta must be a positive integer') if mode == 'feedback' and not (isinstance(delta, int) and delta > 0) else None }}
+                   ('invalid_input', 'delta must be a positive number') if mode == 'feedback' and not (isinstance(delta, (int, float)) and not isinstance(delta, bool) and delta > 0) else None }}
             - created: "{{ mode == 'save' and current is None and problem is None }}"
             - new_row: >-
                 {{ None if problem is not None or mode == 'get' else
@@ -439,7 +439,7 @@ main:
                     'status': _status_in,
                     'conflicts_with': list(itm.get('conflicts_with') or (current or {}).get('conflicts_with') or []),
                     'supersedes': list(itm.get('supersedes') or (current or {}).get('supersedes') or []),
-                    'negative_feedback': int((current or {}).get('negative_feedback') or 0),
+                    'negative_feedback': float((current or {}).get('negative_feedback') or 0),
                     'created_at': (current or {}).get('created_at') or now_iso, 'updated_at': now_iso,
                     'last_used_at': (current or {}).get('last_used_at'), 'updated_by': uid}
                      if mode == 'save' else
@@ -448,7 +448,7 @@ main:
                      if mode == 'retire' else
                    dict(current, status=to, conflicts_with=[] if to == 'active' else list(current.get('conflicts_with') or []),
                         updated_at=now_iso, schema_version=schema_version) if mode == 'resolve_conflict' else
-                   dict(current, negative_feedback=int(current.get('negative_feedback') or 0) + int(delta), schema_version=schema_version) }}
+                   dict(current, negative_feedback=float(current.get('negative_feedback') or 0) + float(delta), schema_version=schema_version) }}
             - cap_group: "{{ ('user_episode' if _k == 'episode' else 'user') if sc == 'user' else 'agent' }}"
 
         # A new item may push the scope over its cap: count keys first (cheap).
@@ -554,7 +554,7 @@ main:
                                  and r.get('key') != (mkey if mode == 'save' else None)
                                  and (g == 'agent' or (str(r['key']).startswith('mem:episode:')) == (g == 'user_episode'))],
                                 key=lambda r: max(0, len(set(str(e.get('session_id')) for e in (r.get('evidence') or []) if isinstance(e, dict) and e.get('session_id')))
-                                                     + (2 if r.get('pinned') else 0) - int(r.get('negative_feedback') or 0))
+                                                     + (2 if r.get('pinned') else 0) - float(r.get('negative_feedback') or 0))
                                               * 0.5 ** (max(0.0, (_now - dt.datetime.fromisoformat(str(r.get('updated_at') or r.get('created_at') or now_iso)).replace(tzinfo=None)).total_seconds()) / 86400.0 / half_life_days))
                 [:max(0, len([x for x in cap_rows if x.get('status') == 'active'
                               and x.get('key') != (mkey if mode == 'save' else None)
@@ -570,7 +570,7 @@ main:
                 if r.get('status') == 'active' and not r.get('pinned') and r['key'] not in evicted
                 and (_now - dt.datetime.fromisoformat(str(r.get('last_used_at') or r.get('created_at') or now_iso)).replace(tzinfo=None)).total_seconds() >= decay_unused_days * 86400
                 and max(0, len(set(str(e.get('session_id')) for e in (r.get('evidence') or []) if isinstance(e, dict) and e.get('session_id')))
-                           - int(r.get('negative_feedback') or 0))
+                           - float(r.get('negative_feedback') or 0))
                     * 0.5 ** (max(0.0, (_now - dt.datetime.fromisoformat(str(r.get('updated_at') or r.get('created_at') or now_iso)).replace(tzinfo=None)).total_seconds()) / 86400.0 / half_life_days)
                     < decay_min_weight] }}
         - evicted: "{{ evicted + decayed }}"

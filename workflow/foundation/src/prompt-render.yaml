@@ -47,6 +47,7 @@ context:
   catalog:
     - {name: decide.fallback, kind: chat, owner: harness}
     - {name: episode.digest, kind: chat, owner: harness}
+    - {name: eval.judge, kind: system_one, owner: harness}
     - {name: guard.content, kind: system_one, owner: harness}
     - {name: guard.input, kind: system_one, owner: harness}
     - {name: guard.output, kind: system_one, owner: harness}

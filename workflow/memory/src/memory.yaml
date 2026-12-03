@@ -244,7 +244,7 @@ main:
         - _q: "{{ set(re.findall(r'[a-z0-9]{3,}', str(query or '').lower())) | set(str(t).lower() for t in (tags or [])) }}"
         - _w: >-
             {{ [max(0, len(set(str(e.get('session_id')) for e in (r.get('evidence') or []) if isinstance(e, dict) and e.get('session_id')))
-                       + (2 if r.get('pinned') else 0) - int(r.get('negative_feedback') or 0))
+                       + (2 if r.get('pinned') else 0) - float(r.get('negative_feedback') or 0))
                 * 0.5 ** (max(0.0, (now_dt - dt.datetime.fromisoformat(str(r.get('updated_at') or r.get('created_at') or now().isoformat())).replace(tzinfo=None)).total_seconds()) / 86400.0 / half_life_days)
                 for r in _live] }}
         - _maxw: "{{ max(_w) if _w and max(_w) > 0 else 1.0 }}"
@@ -511,7 +511,7 @@ main:
           workflow:
             ref: memory-store
             mode: inline
-            input: {mode: feedback, agent_id: "{{ aid }}", scope: user, key: "{{ used_key }}", delta: "{{ max(1, int(strength or 1)) }}", definition_access: "{{ access_lists }}"}
+            input: {mode: feedback, agent_id: "{{ aid }}", scope: user, key: "{{ used_key }}", delta: "{{ float(strength) if isinstance(strength, (int, float)) and not isinstance(strength, bool) and strength > 0 else 1.0 }}", definition_access: "{{ access_lists }}"}
           on_error:
             catch: true
       output:

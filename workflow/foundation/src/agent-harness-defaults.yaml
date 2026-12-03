@@ -239,9 +239,9 @@ context:
       checks: []
 
     # ── deployment facts an agent declares (§6.7.1 availability) ─────────────
-    # agent_worker: the `agent` worker type (claude_agent.*) runs in this deployment.
+    # claude_agent_worker: the `claude_agent` worker type (claude_agent.*) runs in this deployment.
     deployment:
-      agent_worker: false
+      claude_agent_worker: false
 
     # ── claude (kind: wfspec profiles on the agent worker, §6.8.5) ───────────
     claude:
@@ -252,6 +252,18 @@ context:
     router:
       default_profile: chat
       classifier: false
+
+    # ── self-evolution (§6.17, phase 4a: eval only) ──────────────────────────
+    # eval.enabled: the nightly eval-run-all includes this agent. Cases live in the
+    # agent's eval store (eval-store), seeded from `agent-<id>/evals.<id>` when empty.
+    evolution:
+      eval:
+        enabled: false
+        judge: true
+        max_cases: 50
+        pause_sec: 5
+        case_timeout_sec: 150
+        judge_timeout_sec: 30
 
     profiles: [chat]
 

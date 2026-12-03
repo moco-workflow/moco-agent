@@ -50,7 +50,7 @@ The harness needs two model backends, set in `moco-dev-server/.env` (see its REA
   TypeSafe model. When every decision degrades, check that moco-systemone is up first.
 
 moco-dev-server runs only the base worker. The `claude` and `builder` profiles need the agent
-worker (`claude_agent.*`, [moco-agent-worker](../moco-agent-worker)), so on moco-dev-server
+worker (`claude_agent.*`, [claude-agent-worker](../claude-agent-worker)), so on moco-dev-server
 they stay unavailable. Everything else runs.
 
 ### Sign in as a real user

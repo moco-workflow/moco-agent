@@ -29,6 +29,8 @@
 #              run_promotion                                             (phase 3)
 #   usage      usage_report                                              (phase 2)
 #   jobs       list_jobs, get_job, cancel_job, answer_job                (phase 3)
+#   evolution  quality_report, list_eval_cases, set_eval_case, list_eval_runs,
+#              run_eval, list_shared_feedback, feedback_to_case          (phase 4a)
 #   knowledge  list_sources, get_source, register_source, reindex_source,
 #              delete_source, move_source (later), check_sitemap,
 #              refresh_source, set_source_refresh                       (phase 3)
@@ -109,6 +111,13 @@ context:
     reject_proposal: memory
     run_promotion: memory
     usage_report: usage
+    quality_report: evolution
+    list_eval_cases: evolution
+    set_eval_case: evolution
+    list_eval_runs: evolution
+    run_eval: evolution
+    list_shared_feedback: evolution
+    feedback_to_case: evolution
     list_jobs: jobs
     get_job: jobs
     cancel_job: jobs
@@ -157,6 +166,7 @@ input:
   turn: 0
   rating:
   comment: ""
+  share: false
   manifest: {}
   toolset:
   by:
@@ -182,6 +192,10 @@ input:
   # memory proposals (phase 3)
   slug:
   reason: ""
+  # evolution (phase 4a); `key`, `kind`, `to`, `keywords` are shared with other areas
+  days: 7
+  id:
+  case_ids: []
   # jobs (phase 3); build_id is the old UI's name for job_id
   job_id:
   build_id:
@@ -231,7 +245,7 @@ main:
       workflow:
         ref: agent-harness-admin/admin.sessions
         mode: inline
-        input: {op: "{{ the_op }}", agent_id: "{{ aid }}", session_id: "{{ session_id }}", limit: "{{ limit }}", status: "{{ status }}", page: "{{ page }}", title: "{{ title }}", turn: "{{ turn }}", rating: "{{ rating }}", comment: "{{ comment }}"}
+        input: {op: "{{ the_op }}", agent_id: "{{ aid }}", session_id: "{{ session_id }}", limit: "{{ limit }}", status: "{{ status }}", page: "{{ page }}", title: "{{ title }}", turn: "{{ turn }}", rating: "{{ rating }}", comment: "{{ comment }}", share: "{{ share is True }}"}
       output:
         set:
           - res: "{{ _ or {} }}"
@@ -331,6 +345,26 @@ main:
           status: "{{ status }}"
           decision: "{{ old_decisions.get(asked_op) or decision }}"
           feedback: "{{ feedback }}"
+      output:
+        set:
+          - res: "{{ _ or {} }}"
+
+    - task_name: call-evolution
+      skip_if: "{{ area != 'evolution' }}"
+      workflow:
+        ref: agent-harness-admin/admin.evolution
+        mode: inline
+        input:
+          op: "{{ the_op }}"
+          agent_id: "{{ aid }}"
+          days: "{{ days }}"
+          limit: "{{ limit }}"
+          id: "{{ id }}"
+          to: "{{ to }}"
+          case_ids: "{{ case_ids }}"
+          key: "{{ key }}"
+          kind: "{{ kind }}"
+          keywords: "{{ keywords or [] }}"
       output:
         set:
           - res: "{{ _ or {} }}"

@@ -49,6 +49,9 @@ context:
     # Hourly CHECK; each provider's own sync.every_hours decides when it re-lists.
     tool_provider_sync: {wfspec: agent-harness-tools/tool-provider-sync, spec: {every_sec: 3600}, enabled: true, input: {}}
     # Off by default: resume it for a self-hosted classifier that unloads when idle.
+    # Nightly eval (§6.17.6) of the agents with evolution.eval.enabled. Off by default:
+    # each case is a real turn, so an admin resumes it deliberately.
+    eval: {wfspec: agent-harness-evolve/eval-run-all, spec: {every_sec: 86400}, enabled: false, input: {}}
     keep_warm: {wfspec: agent-harness-ops/keep-warm, spec: {every_sec: 300}, enabled: false, input: {agent_id: skeleton}}
   namespace_id:
   requests: []

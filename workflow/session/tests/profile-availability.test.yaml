@@ -11,7 +11,7 @@ test_data:
     chat: {name: chat, route_description: "chit-chat", requires: {}}
     rag: {name: rag, route_description: "docs", requires: {sources: true}, needs_rewrite: true}
     react: {name: react, requires: {tools: true}}
-    claude: {name: claude, requires: {worker: agent, not_guest: true}}
+    claude: {name: claude, requires: {worker: claude_agent, not_guest: true}}
     memory: {name: memory, requires: {config: memory.long_term.enabled}}
   config: &config
     profiles: [chat, rag, react, claude, memory]
@@ -20,7 +20,7 @@ test_data:
 
 test_cases:
   - id: each-requires-rule-drops-its-profile
-    input: {config: *config, profiles: *profiles, catalog: [{name: moco-docs}], agent_worker: false}
+    input: {config: *config, profiles: *profiles, catalog: [{name: moco-docs}], claude_agent_worker: false}
     mocks:
       - {step_name: identify-caller, _: {ok: true, data: {role: user}}}
     expect:
@@ -42,7 +42,7 @@ test_cases:
     input:
       config: {profiles: [claude, memory], access: {guest_profiles: []}, memory: {long_term: {enabled: true}}}
       profiles: *profiles
-      agent_worker: true
+      claude_agent_worker: true
     mocks:
       - {step_name: identify-caller, _: {ok: true, data: {role: user}}}
     expect:
@@ -50,7 +50,7 @@ test_cases:
         - "{{ [p['name'] for p in available] == ['claude', 'memory'] }}"
 
   - id: a-guest-gets-only-guest-profiles-and-never-not-guest-ones
-    input: {config: *config, profiles: *profiles, catalog: [{name: moco-docs}], agent_worker: true}
+    input: {config: *config, profiles: *profiles, catalog: [{name: moco-docs}], claude_agent_worker: true}
     mocks:
       - {step_name: identify-caller, _: {ok: true, data: {role: guest}}}
     expect:

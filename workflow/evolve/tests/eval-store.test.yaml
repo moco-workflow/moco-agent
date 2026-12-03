@@ -1,0 +1,223 @@
+test_type: integration-test
+
+# eval-store (plan-19 step 4, design §6.17.6). Every state activity is mocked by task
+# name; an UNMOCKED set_state is a real write. The access check is mocked as the
+# caller's role (identify-caller). Asserts use the bare output keys.
+
+wfspec:
+  name: eval-store
+
+test_data:
+  admin: &admin {ok: true, data: {role: admin}}
+  user: &user {ok: true, data: {role: user}}
+  case_active: &case_active
+    schema_version: 1
+    id: retries
+    kind: answer
+    q: "How do retries work?"
+    keywords: [retry_policy]
+    why: ""
+    origin: seed
+    status: active
+    created_at: "2026-11-29T00:00:00"
+    updated_at: "2026-11-29T00:00:00"
+    updated_by: u1
+  case_disabled: &case_disabled
+    schema_version: 1
+    id: hello
+    kind: chat
+    q: "Hello"
+    keywords: []
+    why: ""
+    origin: seed
+    status: disabled
+    created_at: "2026-11-29T00:00:00"
+    updated_at: "2026-11-29T00:00:00"
+    updated_by: u1
+
+test_cases:
+  # ── the gate ───────────────────────────────────────────────────────────
+  - id: a-non-admin-is-forbidden
+    input: {mode: list_cases, agent_id: moco}
+    mocks:
+      - {step_name: identify-caller, _: *user}
+      - {step_name: list-case-keys, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'forbidden' }}"
+
+  - id: a-bad-agent-id-is-invalid-input
+    input: {mode: list_cases, agent_id: "../x"}
+    mocks:
+      - {step_name: identify-caller, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'invalid_input' }}"
+
+  - id: an-unknown-mode-is-a-bug
+    input: {mode: purge, agent_id: moco}
+    expect:
+      error:
+        error_type: AbortError
+        error_message: "eval-store: invalid mode 'purge'. Must be one of: list_cases, save_case, seed, set_case_status, record_run, list_runs"
+
+  # ── cases ──────────────────────────────────────────────────────────────
+  - id: list-returns-active-cases-sorted
+    input: {mode: list_cases, agent_id: moco}
+    mocks:
+      - {step_name: identify-caller, _: *admin}
+      - {step_name: list-case-keys, _: [{key: "eval_case:retries"}, {key: "eval_case:hello"}]}
+      - {step_name: read-case-row, _: "{{ {'eval_case:retries': {'schema_version': 1, 'id': 'retries', 'status': 'active'}, 'eval_case:hello': {'schema_version': 1, 'id': 'hello', 'status': 'disabled'}}[case_key] }}"}
+    expect:
+      assert:
+        - "{{ ok == True and [c['id'] for c in data['cases']] == ['retries'] }}"
+
+  - id: list-with-disabled-returns-all
+    input: {mode: list_cases, agent_id: moco, include_disabled: true}
+    mocks:
+      - {step_name: identify-caller, _: *admin}
+      - {step_name: list-case-keys, _: [{key: "eval_case:retries"}, {key: "eval_case:hello"}]}
+      - {step_name: read-case-row, _: "{{ {'eval_case:retries': {'schema_version': 1, 'id': 'retries', 'status': 'active'}, 'eval_case:hello': {'schema_version': 1, 'id': 'hello', 'status': 'disabled'}}[case_key] }}"}
+    expect:
+      assert:
+        - "{{ [c['id'] for c in data['cases']] == ['hello', 'retries'] }}"
+
+  - id: save-creates-a-case
+    input: {mode: save_case, agent_id: moco, case: {id: wait-for, kind: answer, q: "What does match_expression do?", keywords: [match_expression, event]}}
+    mocks:
+      - {step_name: identify-caller, _: *admin}
+      - {step_name: read-current-case, _: null}
+      - {step_name: write-case, _: null}
+    expect:
+      assert:
+        - "{{ ok == True and data['created'] == True }}"
+        - "{{ data['case']['status'] == 'active' and data['case']['origin'] == 'manual' and data['case']['schema_version'] == 1 }}"
+
+  - id: save-keeps-the-status-and-origin-of-an-existing-case
+    input: {mode: save_case, agent_id: moco, case: {id: hello, kind: chat, q: "Hi there"}}
+    mocks:
+      - {step_name: identify-caller, _: *admin}
+      - {step_name: read-current-case, _: *case_disabled}
+      - {step_name: write-case, _: null}
+    expect:
+      assert:
+        - "{{ data['created'] == False and data['case']['status'] == 'disabled' and data['case']['origin'] == 'seed' and data['case']['q'] == 'Hi there' }}"
+
+  - id: an-answer-case-without-keywords-is-invalid
+    input: {mode: save_case, agent_id: moco, case: {id: x, kind: answer, q: "q"}}
+    mocks:
+      - {step_name: identify-caller, _: *admin}
+      - {step_name: read-current-case, _: null}
+      - {step_name: write-case, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'invalid_input' }}"
+
+  - id: an-unknown-kind-is-invalid
+    input: {mode: save_case, agent_id: moco, case: {id: x, kind: essay, q: "q"}}
+    mocks:
+      - {step_name: identify-caller, _: *admin}
+      - {step_name: read-current-case, _: null}
+      - {step_name: write-case, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'invalid_input' }}"
+
+  - id: seed-adds-only-new-valid-cases
+    input:
+      mode: seed
+      agent_id: moco
+      cases:
+        - {id: retries, kind: answer, q: "changed?", keywords: [x]}
+        - {id: quantum, kind: decline, q: "Which release had the quantum scheduler?"}
+        - {id: bad, kind: answer, q: "no keywords"}
+        - {id: "Bad Id", kind: chat, q: "x"}
+    mocks:
+      - {step_name: identify-caller, _: *admin}
+      - {step_name: list-case-keys, _: [{key: "eval_case:retries"}]}
+      - {step_name: read-case-row, _: *case_active}
+      - {step_name: write-seed-case, _: "{{ None if seed_row['id'] == 'quantum' and seed_row['origin'] == 'seed' else 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == True and data['added'] == ['quantum'] }}"
+
+  # ── the row state machine: active <-> disabled ─────────────────────────
+  - id: active-to-disabled-is-legal
+    input: {mode: set_case_status, agent_id: moco, id: retries, to: disabled}
+    mocks:
+      - {step_name: identify-caller, _: *admin}
+      - {step_name: read-current-case, _: *case_active}
+      - {step_name: write-case-status, _: null}
+    expect:
+      assert:
+        - "{{ ok == True and data['case']['status'] == 'disabled' }}"
+
+  - id: disabled-to-active-is-legal
+    input: {mode: set_case_status, agent_id: moco, id: hello, to: active}
+    mocks:
+      - {step_name: identify-caller, _: *admin}
+      - {step_name: read-current-case, _: *case_disabled}
+      - {step_name: write-case-status, _: null}
+    expect:
+      assert:
+        - "{{ ok == True and data['case']['status'] == 'active' }}"
+
+  - id: active-to-active-is-invalid-state
+    input: {mode: set_case_status, agent_id: moco, id: retries, to: active}
+    mocks:
+      - {step_name: identify-caller, _: *admin}
+      - {step_name: read-current-case, _: *case_active}
+      - {step_name: write-case-status, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'invalid_state' }}"
+
+  - id: disabled-to-disabled-is-invalid-state
+    input: {mode: set_case_status, agent_id: moco, id: hello, to: disabled}
+    mocks:
+      - {step_name: identify-caller, _: *admin}
+      - {step_name: read-current-case, _: *case_disabled}
+      - {step_name: write-case-status, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'invalid_state' }}"
+
+  - id: an-unknown-case-is-not-found
+    input: {mode: set_case_status, agent_id: moco, id: nope, to: disabled}
+    mocks:
+      - {step_name: identify-caller, _: *admin}
+      - {step_name: read-current-case, _: null}
+      - {step_name: write-case-status, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'not_found' }}"
+
+  # ── runs ───────────────────────────────────────────────────────────────
+  - id: record-run-stamps-an-id-that-sorts-by-time
+    input: {mode: record_run, agent_id: moco, run: {summary: {cases: 1}, cases: [{id: retries, ok: true}]}}
+    mocks:
+      - {step_name: identify-caller, _: *admin}
+      # A mock sees the workflow's context, not the activity's input: check the row built.
+      - {step_name: write-run, _: "{{ None if new_row['agent_id'] == 'moco' and new_row['schema_version'] == 1 and new_row['run_id'].startswith('r') else 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == True and data['run_id'].startswith('r') and len(data['run_id']) == 19 }}"
+
+  - id: a-run-without-cases-is-invalid
+    input: {mode: record_run, agent_id: moco, run: {summary: {}}}
+    mocks:
+      - {step_name: identify-caller, _: *admin}
+      - {step_name: write-run, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'invalid_input' }}"
+
+  - id: list-runs-reads-the-newest-first
+    input: {mode: list_runs, agent_id: moco, limit: 2}
+    mocks:
+      - {step_name: identify-caller, _: *admin}
+      - {step_name: list-run-keys, _: [{key: "eval_run:r2"}, {key: "eval_run:r1"}]}
+      - {step_name: read-run-row, _: "{{ {'run_id': run_key.split(':')[1]} }}"}
+    expect:
+      assert:
+        - "{{ ok == True and [r['run_id'] for r in data['runs']] == ['r2', 'r1'] }}"

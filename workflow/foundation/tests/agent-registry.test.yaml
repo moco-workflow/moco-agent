@@ -17,7 +17,7 @@ test_data:
   cat_library: &cat_library
     package: agent-harness-prompts
     version: "0.4.0"
-    wfspecs: [agent-harness-prompts, prompt.decide.fallback, prompt.episode.digest, prompt.loop, prompt.rag.answer,
+    wfspecs: [agent-harness-prompts, prompt.decide.fallback, prompt.episode.digest, qset.eval.judge, prompt.loop, prompt.rag.answer,
               prompt.rewrite, prompt.session.title, prompt.summarize, prompt.system.base, qset.route,
               qset.guard.content, qset.guard.input, qset.guard.output, qset.guard.tool, qset.tools,
               qset.memory.gate, qset.memory.match, qset.memory.command, prompt.memory.extract, prompt.memory.merge,
@@ -71,7 +71,7 @@ test_cases:
         - "{{ data['resolved_refs']['persona.moco'] == {'wfspec': 'agent-moco/prompt.persona.moco', 'version': '1.2.0', 'owner': 'moco'} }}"
         - "{{ data['resolved_refs']['rag.answer'] == {'wfspec': 'agent-moco/prompt.moco.rag.answer', 'version': '1.2.0', 'owner': 'moco'} }}"
         - "{{ data['resolved_refs']['route'] == {'wfspec': 'agent-harness-prompts/qset.route', 'version': '0.4.0', 'owner': 'harness'} }}"
-        - "{{ sorted(data['resolved_refs']) == ['decide.fallback', 'episode.digest', 'guard.content', 'guard.input', 'guard.output', 'guard.tool', 'loop', 'memory.command', 'memory.extract', 'memory.gate', 'memory.match', 'memory.merge', 'persona.moco', 'rag.answer', 'rewrite', 'route', 'session.title', 'summarize', 'system.base', 'tools'] }}"
+        - "{{ sorted(data['resolved_refs']) == ['decide.fallback', 'episode.digest', 'eval.judge', 'guard.content', 'guard.input', 'guard.output', 'guard.tool', 'loop', 'memory.command', 'memory.extract', 'memory.gate', 'memory.match', 'memory.merge', 'persona.moco', 'rag.answer', 'rewrite', 'route', 'session.title', 'summarize', 'system.base', 'tools'] }}"
         - "{{ data['versions'] == {'agent': '1.2.0', 'harness': '0.3.0'} }}"
 
   - id: an-agent-local-profile-wins-over-the-library

@@ -109,6 +109,15 @@ a defence such as an injection threshold.
   - Saving a tool in shared or agent scope and accepting a provider's drift are admin only.
   - Disabling a tool is owner or admin.
 
+- **Self-evolution (phase 4, design §6.17):**
+  - Only an agent admin enables the `moco-evolve` toolset and chooses auto or approve for its
+    write tools (`allow_agent_auto`). The tools run as the caller, so the agent publishes and
+    deploys only where that person holds the platform's deploy privileges (`sys.deploy.assert_privilege`).
+  - The protected core (`access`, guard's deny paths, `evolution-store`, `moco-evolve` itself, the
+    authz policies) always needs an approval, even when the rest is on auto.
+  - "Share to improve" on a 👎 copies that exchange into a pool every user of the agent can read;
+    without it, only counts leave the user's namespace.
+
 ## Principles
 
 - **Extensions tighten, never loosen.** Hooks, guard checks and user or agent config can restrict

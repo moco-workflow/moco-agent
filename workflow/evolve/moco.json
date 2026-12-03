@@ -1,0 +1,12 @@
+{
+    "wfspec_package_name": "agent-harness-evolve",
+    "wfspec_package_version": "0.1.1",
+    "wfspec_description": "Agent harness - Self-evolution (phase 4): eval-store, eval-run, eval-run-all. Part of the agent-harness-* package set; see moco-agent/docs/plan-19-self-evolution.md.",
+    "share_to_all": true,
+    "sources": [
+        "src/**/*.yaml"
+    ],
+    "tests": [
+        "tests/**/*.test.yaml"
+    ]
+}

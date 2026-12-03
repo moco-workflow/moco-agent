@@ -57,7 +57,7 @@ test_cases:
     expect:
       assert:
         - "{{ ok == True }}"
-        - "{{ sorted(p['name'] for p in data) == ['decide.fallback', 'episode.digest', 'guard.content', 'guard.input', 'guard.output', 'guard.tool', 'loop', 'memory.command', 'memory.extract', 'memory.gate', 'memory.match', 'memory.merge', 'rag.answer', 'rewrite', 'route', 'session.title', 'summarize', 'system.base', 'tools'] }}"
+        - "{{ sorted(p['name'] for p in data) == ['decide.fallback', 'episode.digest', 'eval.judge', 'guard.content', 'guard.input', 'guard.output', 'guard.tool', 'loop', 'memory.command', 'memory.extract', 'memory.gate', 'memory.match', 'memory.merge', 'rag.answer', 'rewrite', 'route', 'session.title', 'summarize', 'system.base', 'tools'] }}"
 
   - id: an-unknown-mode-raises
     input: {mode: resolve}

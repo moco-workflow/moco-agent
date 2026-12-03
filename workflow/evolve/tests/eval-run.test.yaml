@@ -1,0 +1,83 @@
+test_type: integration-test
+
+# eval-run (plan-19 step 4) end to end, every child mocked by task name: the agent's
+# turns (ask-agent), the judge, and eval-store's calls. No turn really runs.
+
+wfspec:
+  name: eval-run
+
+test_data:
+  config: &config
+    access: {admin_user_ids: [u1]}
+    models: {}
+    evolution: {eval: {enabled: true, judge: true, max_cases: 50, pause_sec: 0}}
+
+test_cases:
+  - id: a-run-scores-judges-and-records-every-case
+    input: {agent_id: moco, config: *config, resolved_refs: {}}
+    mocks:
+      - {step_name: resolve-agent-config, _: "{{ 1 / 0 }}"}
+      - step_name: list-cases
+        _: {ok: true, data: {cases: [{id: retries, kind: answer, q: "retries?", keywords: [retry_policy]}, {id: hello, kind: chat, q: "hi"}]}}
+      - {step_name: load-seed-cases, _: "{{ 1 / 0 }}"}
+      - step_name: ask-agent
+        _: "{{ {'status': 'ok', 'answer': 'Use retry_policy.', 'route': 'rag', 'sources': [{'url': 'u'}]} if eval_case['id'] == 'retries' else {'status': 'ok', 'answer': 'Hello!', 'route': 'chat', 'sources': []} }}"
+      - {step_name: judge-answers, _: {ok: true, data: {results: [{ok: true, data: {nouls: {correct: 0.8, helpful: 0.7}}}]}}}
+      - {step_name: read-previous-run, _: {ok: true, data: {runs: [{run_id: r1, cases: [{id: retries, ok: false}, {id: hello, ok: true}]}]}}}
+      - {step_name: record-run, _: {ok: true, data: {run_id: r2}}}
+    expect:
+      assert:
+        - "{{ ok == True and data['run_id'] == 'r2' }}"
+        - "{{ data['summary']['cases'] == 2 and data['summary']['ok_rate'] == 1.0 and data['summary']['judge_correct'] == 0.8 }}"
+        - "{{ data['improvements'] == ['retries'] and data['regressions'] == [] }}"
+        - "{{ [c['judge'] for c in data['cases']] == [{'correct': 0.8, 'helpful': 0.7}, None] }}"
+
+  - id: an-empty-store-is-seeded-from-the-agent-package
+    input: {agent_id: moco, config: *config, resolved_refs: {}}
+    mocks:
+      - step_name: list-cases
+        _: {ok: true, data: {cases: []}}
+      - {step_name: load-seed-cases, _: {cases: [{id: hello, kind: chat, q: "hi"}]}}
+      - {step_name: seed-cases, _: {ok: true, data: {added: [hello]}}}
+      - step_name: relist-cases
+        _: {ok: true, data: {cases: [{id: hello, kind: chat, q: "hi"}]}}
+      - {step_name: ask-agent, _: {status: ok, answer: "Hello!", route: chat, sources: []}}
+      - {step_name: judge-answers, _: "{{ 1 / 0 }}"}
+      - {step_name: read-previous-run, _: {ok: true, data: {runs: []}}}
+      - {step_name: record-run, _: {ok: true, data: {run_id: r1}}}
+    expect:
+      assert:
+        - "{{ ok == True and data['summary']['cases'] == 1 and data['summary']['ok'] == 1 }}"
+
+  - id: an-agent-with-no-cases-and-no-seed-fails-cleanly
+    input: {agent_id: moco, config: *config, resolved_refs: {}}
+    mocks:
+      - {step_name: list-cases, _: {ok: true, data: {cases: []}}}
+      - {step_name: load-seed-cases, _: "{{ 1 / 0 }}"}
+      - {step_name: ask-agent, _: "{{ 1 / 0 }}"}
+      - {step_name: record-run, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'no_cases' }}"
+
+  - id: a-non-admin-gets-forbidden-from-the-store
+    input: {agent_id: moco, config: *config, resolved_refs: {}}
+    mocks:
+      - {step_name: list-cases, _: {ok: false, data: null, error: {code: forbidden, message: "evaluation is for admins", retryable: false}}}
+      - {step_name: ask-agent, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'forbidden' }}"
+
+  - id: a-failed-turn-is-a-failed-case-not-a-failed-run
+    input: {agent_id: moco, config: *config, resolved_refs: {}, case_ids: [hello]}
+    mocks:
+      - step_name: list-cases
+        _: {ok: true, data: {cases: [{id: retries, kind: answer, q: "retries?", keywords: [x]}, {id: hello, kind: chat, q: "hi"}]}}
+      - {step_name: ask-agent, _: "{{ 1 / 0 }}"}
+      - {step_name: read-previous-run, _: {ok: true, data: {runs: []}}}
+      - {step_name: record-run, _: {ok: true, data: {run_id: r3}}}
+    expect:
+      assert:
+        - "{{ ok == True and [c['id'] for c in data['cases']] == ['hello'] }}"
+        - "{{ data['cases'][0]['status'] == 'error' and data['cases'][0]['ok'] == False and data['summary']['errors'] == 1 }}"

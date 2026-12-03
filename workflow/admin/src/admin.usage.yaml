@@ -5,10 +5,14 @@
 #   op            in        data out
 #   usage_report  limit?    {sessions, totals: {turns, llm_calls, classifier_calls,
 #                            tool_calls, tokens_in, tokens_out}, by_route: {route: {sessions, turns}},
+#                            decided_by: {decider: turns}, classifier_degraded: bool,
 #                            tools: [tool_stats rows]}
 # The caller's own sessions with this agent (session-store list reads the caller's
 # namespace), summed from meta.usage, grouped by each session's last route; plus the
 # deployment's per-tool stats (tool-stats-rollup stats). Read-only.
+# decided_by (F72) counts who routed each turn (meta.usage `router_<decider>`);
+# classifier_degraded is set when at least `degraded_min_decisions` turns needed a
+# classifier decision and `degraded_share` or more of them fell back to the default.
 # ================================================================================
 header:
   schema_version: 2.0.0
@@ -18,6 +22,10 @@ context:
   sessions: []
   tool_stats: []
   usage_keys: ["turns", "llm_calls", "classifier_calls", "tool_calls", "tokens_in", "tokens_out"]
+  # Deciders that mean a classifier (or its LLM fallback) was asked; `default` = it failed.
+  classifier_deciders: ["system_one", "llm", "default"]
+  degraded_min_decisions: 3
+  degraded_share: 0.5
 
 input:
   op: usage_report
@@ -55,8 +63,14 @@ main:
       set:
         - _u: "{{ [m.get('usage') or {} for m in sessions if isinstance(m, dict)] }}"
         - _routes: "{{ sorted(set(str(m.get('last_route') or 'none') for m in sessions if isinstance(m, dict))) }}"
+        - _dec: >-
+            {{ {k[len('router_'):]: sum(int(u.get(k) or 0) for u in _u)
+                for k in sorted(set(k for u in _u for k in u if str(k).startswith('router_')))} }}
+        - _asked: "{{ sum(int(_dec.get(d) or 0) for d in classifier_deciders) }}"
         - data: >-
             {{ {'sessions': len(sessions),
+                'decided_by': _dec,
+                'classifier_degraded': _asked >= degraded_min_decisions and int(_dec.get('default') or 0) >= degraded_share * _asked,
                 'totals': {k: sum(int(u.get(k) or 0) for u in _u) for k in usage_keys},
                 'by_route': {r: {'sessions': len([m for m in sessions if str(m.get('last_route') or 'none') == r]),
                                  'turns': sum(int((m.get('usage') or {}).get('turns') or 0) for m in sessions if str(m.get('last_route') or 'none') == r)}

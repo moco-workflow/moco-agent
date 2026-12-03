@@ -1,0 +1,303 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# EVAL-RUN — run an agent's eval cases and score them (design §6.17.6, plan-19 step 4)
+# ================================================================================
+#
+#   in                                     out
+#   ────────────────────────────────────── ─────────────────────────────────────────
+#   agent_id, case_ids?, config?,          {ok, data: {run_id, summary, regressions,
+#   resolved_refs?                          improvements, cases}, error}
+#
+# Started by an admin, by `evolve.eval` (phase 4b) or by eval-run-all (the nightly
+# schedule). ADMIN ONLY (eval-store checks). Without `config` the agent's config is
+# resolved here, as the caller.
+#
+# 1. Cases come from eval-store. An empty store is seeded once from the agent
+#    package's data wfspec `agent-<id>/evals.<id>` ({cases: [...]}, the shape of
+#    eval/answers/answer-set.yaml); an agent without one has nothing to run.
+# 2. Each case is ONE turn through agent-harness/agent-cli, as a `sync` child, on a
+#    fresh throwaway session with `eval_run: true`: the turn is not curated into
+#    memory and not counted in the quality rows (§6.17.6). Sequential, with
+#    `evolution.eval.pause_sec` between cases (one dev worker, F47).
+# 3. Rule scores, the same as scripts/answer-eval.sh: an answer case is ok when it
+#    cites a source and covers at least half its keywords; a decline case when the
+#    turn is declined or the answer says the docs do not cover it; a chat case when
+#    it cites nothing.
+# 4. The judge (`evolution.eval.judge`): qset.eval.judge through decide_many, one
+#    request per answered case (not error / busy turns; F44), fallback none -- a score is a System One decision or
+#    nothing. Reported beside the rule result; it does not change `ok`.
+# 5. Regressions / improvements: case ids whose `ok` flipped since the previous run.
+# 6. The run is recorded (eval-store record_run).
+#
+# A case whose turn fails is a failed case, never a failed run. The run fails only
+# when the agent cannot be resolved, the caller is not an admin, or there are no
+# cases.
+# ================================================================================
+
+header:
+  schema_version: 2.0.0
+  workflow_name: eval-run
+
+context:
+  agent_id_pattern: "^[a-z][a-z0-9-]{1,31}$"
+  # The "the docs do not say" phrasings scripts/answer-eval.sh counts as a decline.
+  decline_pattern: >-
+    could(n't| not) find|(do|does) not (state|contain|mention|cover|specify|include|describe)|not (in|covered by|found in|mentioned in|available in) the (provided )?(sources|documentation|docs)|no (information|mention)|i (don't|do not) (know|have)|isn't (in|covered)|unable to find
+  answer_keep_chars: 600
+  # A turn that did not answer (the apology, a setup answer, busy) is not worth a judge call.
+  judge_skip_statuses: ["error", "busy"]
+  ok: false
+  data:
+  error:
+  proceed: false
+  cfg: {}
+  refs: {}
+  eval_cfg: {}
+  cases: []
+  seed_cases: []
+  picked: []
+  turns: []
+  scored: []
+  judge_items: []
+  judge_results: []
+  previous: {}
+  run_record: {}
+  run_id:
+
+input:
+  agent_id:
+  case_ids: []
+  config:
+  resolved_refs:
+
+output:
+  ok: "{{ ok }}"
+  data: "{{ data }}"
+  error: "{{ error }}"
+
+main:
+  tasks:
+    - task_name: check-input
+      set:
+        - aid: '{{ str(agent_id or "").strip() }}'
+        - _bad: "{{ None if re.match(agent_id_pattern, aid) else 'agent_id must match ' + agent_id_pattern }}"
+        - proceed: "{{ _bad is None }}"
+        - error: "{{ None if _bad is None else {'code': 'invalid_input', 'message': _bad, 'retryable': False} }}"
+        - cfg: "{{ config if isinstance(config, dict) else {} }}"
+        - refs: "{{ resolved_refs if isinstance(resolved_refs, dict) else {} }}"
+
+    - task_name: resolve-agent-config
+      skip_if: "{{ not proceed or bool(cfg) }}"
+      workflow:
+        ref: agent-harness-foundation/agent-config
+        mode: inline
+        input: {mode: resolve, agent_id: "{{ aid }}"}
+      output:
+        set:
+          - cfg: "{{ ((_ or {}).get('data') or {}).get('config') or {} if (_ or {}).get('ok') else {} }}"
+          - refs: "{{ ((_ or {}).get('data') or {}).get('resolved_refs') or {} if (_ or {}).get('ok') else {} }}"
+          - proceed: "{{ bool((_ or {}).get('ok')) }}"
+          - error: "{{ None if (_ or {}).get('ok') else ((_ or {}).get('error') or {'code': 'config_failed', 'message': 'agent config did not resolve', 'retryable': True}) }}"
+      on_error:
+        catch: true
+        do:
+          set:
+            - proceed: false
+            - error: "{{ {'code': 'config_failed', 'message': str(_.get('error_message'))[:300], 'retryable': True} }}"
+
+    - task_name: read-eval-config
+      skip_if: "{{ not proceed }}"
+      set:
+        - eval_cfg: "{{ ((cfg.get('evolution') or {}).get('eval') or {}) }}"
+
+    - task_name: list-cases
+      skip_if: "{{ not proceed }}"
+      workflow:
+        ref: eval-store
+        mode: inline
+        input: {mode: list_cases, agent_id: "{{ aid }}", config: "{{ cfg }}"}
+      output:
+        set:
+          - cases: "{{ ((_ or {}).get('data') or {}).get('cases') or [] }}"
+          - proceed: "{{ bool((_ or {}).get('ok')) }}"
+          - error: "{{ (_ or {}).get('error') }}"
+
+    # An empty store is seeded once from the agent package's eval data.
+    - task_name: load-seed-cases
+      skip_if: "{{ not proceed or bool(cases) }}"
+      workflow:
+        ref: "{{ 'agent-' + aid + '/evals.' + aid }}"
+        mode: inline
+        input: {}
+      output:
+        set:
+          - seed_cases: "{{ (_ or {}).get('cases') or [] if isinstance(_, dict) else [] }}"
+      on_error:
+        catch: true
+
+    - task_name: seed-cases
+      skip_if: "{{ not proceed or bool(cases) or not seed_cases }}"
+      workflow:
+        ref: eval-store
+        mode: inline
+        input: {mode: seed, agent_id: "{{ aid }}", config: "{{ cfg }}", cases: "{{ seed_cases }}"}
+
+    - task_name: relist-cases
+      skip_if: "{{ not proceed or bool(cases) or not seed_cases }}"
+      workflow:
+        ref: eval-store
+        mode: inline
+        input: {mode: list_cases, agent_id: "{{ aid }}", config: "{{ cfg }}"}
+      output:
+        set:
+          - cases: "{{ ((_ or {}).get('data') or {}).get('cases') or [] }}"
+
+    - task_name: pick-cases
+      skip_if: "{{ not proceed }}"
+      set:
+        - _want: "{{ set(str(i) for i in (case_ids or [])) }}"
+        - picked: "{{ [c for c in cases if not _want or str(c.get('id')) in _want][:int(eval_cfg.get('max_cases') or 50)] }}"
+        - proceed: "{{ bool(picked) }}"
+        - error: "{{ None if picked else {'code': 'no_cases', 'message': 'agent ' + aid + ' has no eval cases', 'retryable': False} }}"
+        - started_at: "{{ now().isoformat() }}"
+
+    # One turn per case: a fresh throwaway eval session each (agent-cli mints it).
+    - task_name: run-cases
+      skip_if: "{{ not proceed }}"
+      loop:
+        in: "{{ picked }}"
+        foreach: eval_case
+        execute_mode: sequential
+        do:
+          tasks:
+            - task_name: ask-agent
+              workflow:
+                ref: agent-harness/agent-cli
+                mode: sync
+                input: {agent_id: "{{ aid }}", message: "{{ eval_case['q'] }}", eval_run: true}
+                options:
+                  retry_policy:
+                    timeout_sec: "{{ int(eval_cfg.get('case_timeout_sec') or 150) }}"
+                    max_attempts: 1
+              # A failed or timed-out turn leaves no result: scored as an error case.
+              on_error:
+                catch: true
+            - task_name: pause-between-cases
+              skip_if: "{{ not float(eval_cfg.get('pause_sec') or 0) > 0 }}"
+              activity:
+                type: builtin.delay
+                input: {duration: "{{ float(eval_cfg.get('pause_sec') or 0) }}"}
+              on_error:
+                catch: true
+      output:
+        set:
+          - turns: "{{ [((r or [None])[0] if isinstance(r, list) else r) for r in (_ or [])] }}"
+
+    - task_name: score-cases
+      skip_if: "{{ not proceed }}"
+      set:
+        - scored: >-
+            {{ [(lambda c, t: (lambda ans, srcs, status:
+                  (lambda kw:
+                    {'id': c.get('id'), 'kind': c.get('kind'), 'status': status, 'route': t.get('route'),
+                     'answer': ans[:answer_keep_chars], 'sources': len(srcs), 'keyword_coverage': kw,
+                     'ok': (bool(srcs) and kw is not None and kw >= 0.5) if c.get('kind') == 'answer' else
+                           (status == 'declined' or bool(re.search(decline_pattern, ans, re.I))) if c.get('kind') == 'decline' else
+                           (not srcs and status not in ['error', 'busy'])})
+                  (round(len([k for k in (c.get('keywords') or []) if str(k).lower() in ans.lower()])
+                         / max(1, len(c.get('keywords') or [])), 2) if c.get('kind') == 'answer' else None))
+                 (str(t.get('answer') or ''),
+                  [s for s in (t.get('sources') or []) if s],
+                  str(t.get('status') or 'error')))
+                (c, t if isinstance(t, dict) else {})
+                for c, t in zip(picked, turns)] }}
+        - judge_items: >-
+            {{ [{'kind': s['kind'], 'question': c.get('q'), 'answer': s['answer'], 'keywords': c.get('keywords') or []}
+                for c, s in zip(picked, scored) if s['kind'] in ['answer', 'decline'] and s['answer'] and s['status'] not in judge_skip_statuses] }}
+
+    - task_name: judge-answers
+      skip_if: "{{ not proceed or not judge_items or eval_cfg.get('judge') is False }}"
+      workflow:
+        ref: agent-harness-foundation/decide
+        mode: inline
+        input:
+          mode: decide_many
+          agent_id: "{{ aid }}"
+          qset: eval.judge
+          items: "{{ judge_items }}"
+          resolved_refs: "{{ refs }}"
+          models: "{{ cfg.get('models') or {} }}"
+          fallback: none
+          timeout_sec: "{{ int(eval_cfg.get('judge_timeout_sec') or 30) }}"
+      output:
+        set:
+          - judge_results: "{{ ((_ or {}).get('data') or {}).get('results') or [] }}"
+      on_error:
+        catch: true
+
+    # The judged items are the answered answer/decline cases, in order: walk both.
+    - task_name: attach-judge
+      skip_if: "{{ not proceed }}"
+      set:
+        - _judged_ids: "{{ [s['id'] for s in scored if s['kind'] in ['answer', 'decline'] and s['answer'] and s['status'] not in judge_skip_statuses] }}"
+        - _by_id: >-
+            {{ {i: ((judge_results[n].get('data') or {}).get('nouls') or {})
+                for n, i in enumerate(_judged_ids)
+                if n < len(judge_results) and isinstance(judge_results[n], dict) and judge_results[n].get('ok')} }}
+        - scored: "{{ [dict(s, judge=_by_id.get(s['id'])) for s in scored] }}"
+
+    - task_name: read-previous-run
+      skip_if: "{{ not proceed }}"
+      workflow:
+        ref: eval-store
+        mode: inline
+        input: {mode: list_runs, agent_id: "{{ aid }}", config: "{{ cfg }}", limit: 1}
+      output:
+        set:
+          - previous: "{{ ((((_ or {}).get('data') or {}).get('runs')) or [{}])[0] }}"
+      on_error:
+        catch: true
+
+    - task_name: summarise-run
+      skip_if: "{{ not proceed }}"
+      set:
+        - _prev_ok: "{{ {c.get('id'): c.get('ok') for c in (previous.get('cases') or []) if isinstance(c, dict)} }}"
+        - regressions: "{{ [s['id'] for s in scored if _prev_ok.get(s['id']) is True and not s['ok']] }}"
+        - improvements: "{{ [s['id'] for s in scored if _prev_ok.get(s['id']) is False and s['ok']] }}"
+        - _kinds: "{{ sorted(set(s['kind'] for s in scored)) }}"
+        - _jc: "{{ [s['judge'].get('correct') for s in scored if isinstance(s.get('judge'), dict) and isinstance(s['judge'].get('correct'), (int, float))] }}"
+        - summary: >-
+            {{ {'cases': len(scored), 'ok': len([s for s in scored if s['ok']]),
+                'ok_rate': round(len([s for s in scored if s['ok']]) / max(1, len(scored)), 2),
+                'by_kind': {k: round(len([s for s in scored if s['kind'] == k and s['ok']])
+                                     / max(1, len([s for s in scored if s['kind'] == k])), 2) for k in _kinds},
+                'keyword_coverage': (round(sum(s['keyword_coverage'] for s in scored if s['keyword_coverage'] is not None)
+                                           / max(1, len([s for s in scored if s['keyword_coverage'] is not None])), 2)
+                                     if any(s['keyword_coverage'] is not None for s in scored) else None),
+                'judge_correct': round(sum(_jc) / len(_jc), 2) if _jc else None,
+                'judged': len(_jc),
+                'errors': len([s for s in scored if s['status'] in ['error', 'busy']]),
+                'previous_run_id': previous.get('run_id')} }}
+        - run_record: >-
+            {{ {'started_at': started_at, 'finished_at': now().isoformat(), 'summary': summary,
+                'regressions': regressions, 'improvements': improvements, 'cases': scored} }}
+
+    - task_name: record-run
+      skip_if: "{{ not proceed }}"
+      workflow:
+        ref: eval-store
+        mode: inline
+        input: {mode: record_run, agent_id: "{{ aid }}", config: "{{ cfg }}", run: "{{ run_record }}"}
+      output:
+        set:
+          - run_id: "{{ ((_ or {}).get('data') or {}).get('run_id') }}"
+      on_error:
+        catch: true
+
+    - task_name: shape-output
+      set:
+        - ok: "{{ proceed }}"
+        - data: >-
+            {{ {'run_id': run_id, 'summary': run_record.get('summary'), 'regressions': run_record.get('regressions') or [],
+                'improvements': run_record.get('improvements') or [], 'cases': run_record.get('cases') or []}
+               if proceed else None }}

@@ -616,6 +616,74 @@ export interface UsageReport {
     tokens_out: number;
   };
   by_route: Record<string, { sessions: number; turns: number }>;
+  /** Who routed each turn: system_one, llm, default (= the classifier failed), fast_path, ... (F72). */
+  decided_by?: Record<string, number>;
+  /** Half or more of the classifier decisions fell back to the default. */
+  classifier_degraded?: boolean;
   tools: ToolStat[];
+}
+
+// ── Self-evolution (design §6.17.6, phase 4a) ─────────────────────────────
+
+/** Per-route quality counters, summed from every user's daily row (control data only). */
+export type QualityCounters = Record<
+  'turns' | 'error' | 'declined' | 'setup' | 'ungrounded' | 'unanswered' | 'router_default' | 'check_degraded' | 'tool_errors',
+  number
+>;
+
+export interface FeedbackCounters {
+  up: number;
+  down: number;
+  implicit_down: number;
+  shared: number;
+}
+
+export interface QualityReport {
+  days: number;
+  since: string;
+  by_day: { day: string; users: number; turns: number; quality: Record<string, QualityCounters>; feedback: FeedbackCounters }[];
+  totals: { quality: Record<string, QualityCounters>; feedback: FeedbackCounters };
+}
+
+export interface EvalCaseResult {
+  id: string;
+  kind: 'answer' | 'decline' | 'chat';
+  status: string;
+  route?: string | null;
+  answer: string;
+  sources: number;
+  keyword_coverage: number | null;
+  ok: boolean;
+  judge?: Record<string, number> | null;
+}
+
+export interface EvalRun {
+  run_id: string;
+  started_at: string;
+  finished_at: string;
+  summary: {
+    cases: number;
+    ok: number;
+    ok_rate: number;
+    by_kind: Record<string, number>;
+    keyword_coverage: number | null;
+    judge_correct: number | null;
+    judged: number;
+    errors: number;
+    previous_run_id: string | null;
+  };
+  regressions: string[];
+  improvements: string[];
+  cases: EvalCaseResult[];
+}
+
+export interface SharedFeedbackCase {
+  key: string;
+  question: string;
+  answer: string;
+  comment: string;
+  route?: string | null;
+  sources: string[];
+  ts: string;
 }
 

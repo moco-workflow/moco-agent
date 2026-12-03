@@ -48,9 +48,12 @@ context:
       slash: {/rag: rag, /docs: rag, /tools: react, /claude: claude, /memory: memory, /build: builder}
     profiles: [chat, rag, react, memory, claude, builder]
     toolsets: [harness-builtin]
-    deployment: {agent_worker: true}
+    deployment: {claude_agent_worker: true}
     claude: {apikey_secret_key: MY_CLAUDE_APIKEY, max_turns: 12}
     builder: {apikey_secret_key: MY_CLAUDE_APIKEY, model: sonnet}
+    # Self-evaluation (§6.17.6): the nightly eval-run-all includes this agent; cases
+    # are seeded from evals.moco-assistant. The schedule itself installs paused.
+    evolution: {eval: {enabled: true}}
     hooks:
       - {event: answer.ready, wfspec: hook.moco.link-check, mode: sync, timeout_sec: 8}
       - {event: route.decided, wfspec: hook.moco.trace, mode: async}

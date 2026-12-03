@@ -7,8 +7,9 @@
 #   get_session      session_id, page?     {meta, context, turns, next_page}
 #   rename_session   session_id, title     {meta}
 #   delete_session   session_id            {deleted_keys}
-#   submit_feedback  session_id, turn,     {feedback, memory}  (session-store; guests cannot)
-#                    rating: up|down, comment?
+#   submit_feedback  session_id, turn,     {feedback, memory, shared}  (session-store; guests cannot)
+#                    rating: up|down, comment?, share? (👎 only: copy the exchange to the
+#                    agent's feedback pool, §6.17.6)
 # Through session-store only (P4: never the live entity), except delete_session,
 # which also signals the entity to retire. The entity's late writes then fail,
 # because every session-store write needs the meta row (deleted first here).
@@ -36,6 +37,7 @@ input:
   turn: 0
   rating:
   comment: ""
+  share: false
 
 output:
   ok: "{{ ok }}"
@@ -198,6 +200,7 @@ main:
           turn: "{{ turn }}"
           rating: "{{ rating }}"
           comment: "{{ comment }}"
+          share: "{{ share is True }}"
           feedback_source: explicit
           config: "{{ fb_config }}"
           definition_access: "{{ fb_config.get('access') or {} }}"

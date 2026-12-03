@@ -72,7 +72,7 @@ before writing sets from scratch.
 ## 3. Dependencies
 
 All harness plans. Phase 1 needs 01–09, 11, 14, 16. Claude needs the agent worker configured
-(P9, `requires: {worker: agent}`).
+(P9, `requires: {worker: claude_agent}`).
 
 ## 4. Reuse (§15)
 
@@ -160,6 +160,7 @@ scenarios as fixtures.
 - §20 Q10 (UI) determines how long compatibility fields stay.
 - Parity is judged on the old test scenarios; any intentional behaviour change (e.g. gated
   memory instead of per-turn notes) must be listed in the package README.
+- **Phase 4 (plan-19):** the builder becomes `evolve.build`: validate/test tools during implement (F75), `VERDICT: infeasible` files a capability request, `plan_review` skipped when the admin sets the tool to `auto`. The step-9 classifier eval becomes the evolver's first harness-tuning input (F63). A dedicated evolver agent, `agents/moco-evolver/`, joins moco-assistant and ops-assistant.
 
 ## 9. Done when
 

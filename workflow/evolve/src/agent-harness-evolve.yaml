@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# AGENT-HARNESS-EVOLVE — the package's main wfspec
+# ================================================================================
+#
+# `moco publish` requires a wfspec named after the package. Self-evolution's harness
+# modules (design §6.17.6, plan-19): phase 4a ships eval-store, eval-run and
+# eval-run-all. `agent-harness` lists the whole package set.
+# ================================================================================
+header:
+  schema_version: 2.0.0
+  workflow_name: agent-harness-evolve
+
+context:
+  info: {}
+
+output: '{{ info }}'
+
+main:
+  task_name: describe
+  set:
+    - info:
+        package: agent-harness-evolve
+        version: "{{ __sys_info__.get('wfspec_version') }}"

@@ -1,0 +1,58 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# QSET.EVAL.JUDGE — score one eval case's answer (design §6.17.6, plan-19 step 4)
+# ================================================================================
+#
+#   variables                       out
+#   ─────────────────────────────── ─────────────────────────────────────────────
+#   kind, question, answer,         {kind: system_one, state, questions, keymap}
+#   keywords
+#
+# eval-run's judge. ONE request per case (F44): the state is the case being
+# judged, never a batch. An `answer` case asks whether the answer is correct and
+# helpful (the expected keywords are a hint, not a rubric); a `decline` case asks
+# whether it declined instead of inventing an answer. `chat` cases are not judged.
+# Keys are sorted (qsets must sort, see moco-agent/CLAUDE.md).
+# ================================================================================
+header:
+  schema_version: 2.0.0
+  workflow_name: qset.eval.judge
+
+context:
+  answer_chars: 3000
+  question_chars: 1000
+
+input:
+  kind: answer
+  question: ""
+  answer: ""
+  keywords: []
+
+output:
+  kind: system_one
+  state: "{{ state }}"
+  questions: "{{ questions }}"
+  keymap: "{{ keymap }}"
+
+main:
+  task_name: build-judge-qset
+  set:
+    - state: >-
+        {{ 'Question: ' + str(question or '').strip()[:question_chars] + '\n\n'
+           + ('A correct answer is expected to mention: ' + ', '.join(str(k) for k in (keywords or [])) + '\n\n'
+              if kind == 'answer' and keywords else '')
+           + 'Answer: ' + str(answer or '').strip()[:answer_chars] }}
+    - _q: >-
+        {{ {'correct': {'type': 'noul',
+                        'instructions': 'Does the answer correctly and directly answer the question, '
+                                        'without errors or invented details?'},
+            'helpful': {'type': 'noul',
+                        'instructions': 'Would a user who asked this question find the answer useful '
+                                        'and complete enough to act on?'}}
+           if kind == 'answer' else
+           {'declines': {'type': 'noul',
+                         'instructions': 'Does the answer decline, or say the information is not available, '
+                                         'instead of inventing an answer?'}}
+           if kind == 'decline' else {} }}
+    - questions: "{{ {k: dict(sorted(_q[k].items())) for k in sorted(_q)} }}"
+    - keymap: {}

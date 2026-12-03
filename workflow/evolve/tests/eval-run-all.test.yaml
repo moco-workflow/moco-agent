@@ -1,0 +1,34 @@
+test_type: integration-test
+
+# eval-run-all (plan-19 step 4): only agents with evolution.eval.enabled run; one
+# failing agent is reported, not raised. Children mocked by task name.
+
+wfspec:
+  name: eval-run-all
+
+test_cases:
+  - id: only-opted-in-agents-are-evaluated
+    input: {}
+    mocks:
+      - {step_name: list-agents, _: {ok: true, data: {agents: [{agent_id: ops-assistant}, {agent_id: moco-assistant}, {agent_id: skeleton}]}}}
+      - step_name: resolve-agent-config
+        _: >-
+          {{ {'ok': True, 'data': {'config': {'evolution': {'eval': {'enabled': eval_aid != 'skeleton'}}}, 'resolved_refs': {}}} }}
+      - step_name: eval-agent
+        _: >-
+          {{ {'ok': True, 'data': {'run_id': 'r-' + eval_target, 'summary': {'cases': 3}, 'regressions': []}}
+             if eval_target == 'moco-assistant' else {'ok': False, 'error': {'code': 'no_cases'}} }}
+    expect:
+      assert:
+        - "{{ ok == True and data['skipped'] == ['skeleton'] }}"
+        - "{{ [(a['agent_id'], a['ok'], a['run_id']) for a in data['agents']] == [('moco-assistant', True, 'r-moco-assistant'), ('ops-assistant', False, None)] }}"
+        - "{{ data['agents'][1]['error']['code'] == 'no_cases' }}"
+
+  - id: a-failed-agent-listing-is-reported
+    input: {}
+    mocks:
+      - {step_name: list-agents, _: "{{ 1 / 0 }}"}
+      - {step_name: eval-agent, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'agent_list_failed' and data['agents'] == [] }}"

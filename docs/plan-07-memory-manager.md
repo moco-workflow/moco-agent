@@ -152,6 +152,7 @@ All phase 2 unless marked.
   namespaces later.
 - Open question 8 (implicit feedback): `feedback` takes `strength`; the session decides whether
   to call it for implicit signals.
+- **Phase 4 (plan-19, design §6.17):** F71 (implicit 👎 counts as 1, not 0.5). `llama_index.embed` as a pre-filter before `qset.memory.match` (F63) and for tombstone matching (F64, F77) are L2 targets the evolver may try itself.
 
 ## 9. Done when
 

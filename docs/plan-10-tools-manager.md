@@ -167,6 +167,7 @@ via `encrypted_auth_token`).
   Rendering in the executor uses an inline child with only `args, result, config, user_id` in
   its context and a `#python#python` second pass, which applies to strings only, so an
   `input_template` mapping is rendered leaf by leaf.
+- **Phase 4 (plan-19, design §6.17):** workflow tools for claude profiles (F75); a `side_effects` floor for workflow tools wrapping deploy (the F68 rule for kind `workflow`); embedding pre-selection for large toolsets; `evolve.register` edits a provider's `import.include` through `tool-provider update`; new manifest flag `policy.allow_agent_auto` lets an agent-tier override make a write tool `auto` (design §6.9.7, §6.17.1). Platform F76 (no server-side `manifest.tools`).
 
 ## 9. Done when
 

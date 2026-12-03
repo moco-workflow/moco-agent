@@ -5,7 +5,7 @@
 # resolve against DEPLOYED packages (P7), so the walking skeleton runs by name:
 #
 #   scripts/dev-stage.sh                 # publish + deploy every package
-#   scripts/dev-stage.sh harness         # the 11 harness packages (workflow/*/)
+#   scripts/dev-stage.sh harness         # the 12 harness packages (workflow/*/)
 #   scripts/dev-stage.sh harness tools memory   # only these harness packages
 #   scripts/dev-stage.sh skeleton        # one agent package: skeleton | measure |
 #                                        #   moco-assistant | ops-assistant
@@ -30,8 +30,10 @@ STAGE="${MOCO_STAGE:-dev}"
 USER_ID="${MOCO_USER_ID:-${USER}}"
 
 # The harness packages (plan-00 §4). Runtime resolution is lazy; `harness` (the
-# harness version) goes last so a version check sees the rest deployed.
-HARNESS_DIRS=(admin foundation prompts session loop tools knowledge memory jobs ops harness)
+# harness version) goes last so a version check sees the rest deployed. `prompts`
+# goes before `foundation`: prompt-render's catalog names every harness prompt, and
+# agent-registry refuses an agent whose catalog names one not yet deployed.
+HARNESS_DIRS=(prompts admin foundation session loop tools knowledge memory jobs ops evolve harness)
 
 declare -A DIRS=(
   [skeleton]="$ROOT/agents/skeleton"

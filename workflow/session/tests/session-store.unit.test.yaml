@@ -149,3 +149,137 @@ test_groups:
             - "{{ new_audit_row['user_id'] == 'u1' and new_audit_row['agent_id'] == 'skeleton' and new_audit_row['session_id'] == 's1' }}"
             - "{{ new_audit_row['entries'][0] == {'turn': 1, 'tool': 't', 'status': 'ok', 'elapsed_ms': 5, 'approved_by': 'u1'} }}"
             - "{{ new_audit_row['entries'][1] == {'turn': 2, 'tool': 'k8s_get', 'status': 'error', 'elapsed_ms': 40, 'ts': '2026-11-09T10:00:00', 'truncated': False, 'error': {'message': 'failed'}} }}"
+
+  # ── phase 4a (§6.17.6): feedback counters and the shared case ────────────
+  - step_name: plan-feedback
+    test_cases:
+      - id: a-shared-thumbs-down-builds-a-case-and-counts-down
+        input:
+          found: true
+          uid: u1
+          aid: skeleton
+          sid: s1
+          turn: 2
+          rating: down
+          comment: "outdated"
+          feedback_source: explicit
+          share: true
+          feedback_authz: {allow: true}
+          old_feedback:
+          config: {}
+          turns_row:
+            entries:
+              - {turn: 2, role: user, content: "how do I retry?"}
+              - {turn: 2, role: assistant, content: "use retry_policy", route: rag, sources: [{title: "Retries", url: "u"}, "not-a-dict"]}
+        expect:
+          assert:
+            - "{{ fb_shared == True and fb_row['shared'] == True }}"
+            - "{{ fb_day_delta == {'down': 1} }}"
+            - "{{ fb_case['question'] == 'how do I retry?' and fb_case['answer'] == 'use retry_policy' }}"
+            - "{{ fb_case['comment'] == 'outdated' and fb_case['route'] == 'rag' and fb_case['sources'] == ['Retries'] }}"
+            - "{{ fb_case['user_id'] == 'u1' and fb_case['session_id'] == 's1' and fb_case['turn'] == 2 }}"
+            - "{{ fb_day_key.startswith('feedback_day:') and fb_day_key.endswith(':u1') }}"
+
+      - id: implicit-feedback-is-never-shared-and-counts-separately
+        input:
+          found: true
+          uid: u1
+          aid: skeleton
+          sid: s1
+          turn: 2
+          rating: down
+          comment: "implicit: no that's wrong"
+          feedback_source: implicit
+          share: true
+          feedback_authz: {}
+          old_feedback:
+          config: {}
+          turns_row: {entries: [{turn: 2, role: assistant, content: a}]}
+        expect:
+          assert:
+            - "{{ fb_shared == False and fb_case is None }}"
+            - "{{ fb_day_delta == {'implicit_down': 1} }}"
+
+      - id: a-re-rating-takes-the-old-counter-back
+        input:
+          found: true
+          uid: u1
+          aid: skeleton
+          sid: s1
+          turn: 2
+          rating: up
+          comment: ""
+          feedback_source: explicit
+          share: false
+          feedback_authz: {allow: true}
+          old_feedback: {rating: down, source: explicit}
+          config: {}
+          turns_row: {entries: [{turn: 2, role: assistant, content: a}]}
+        expect:
+          assert:
+            - "{{ fb_day_delta == {'up': 1, 'down': -1} }}"
+
+      - id: the-same-rating-again-changes-no-counter
+        input:
+          found: true
+          uid: u1
+          aid: skeleton
+          sid: s1
+          turn: 2
+          rating: down
+          comment: ""
+          feedback_source: explicit
+          share: false
+          feedback_authz: {allow: true}
+          old_feedback: {rating: down, source: explicit}
+          config: {}
+          turns_row: {entries: [{turn: 2, role: assistant, content: a}]}
+        expect:
+          assert:
+            - "{{ fb_day_delta == {} }}"
+
+      - id: a-refused-feedback-changes-nothing
+        input:
+          found: true
+          uid: u1
+          aid: skeleton
+          sid: s1
+          turn: 2
+          rating: down
+          comment: ""
+          feedback_source: explicit
+          share: true
+          feedback_authz: {allow: false, reason: guest_no_feedback}
+          old_feedback:
+          config: {}
+          turns_row: {entries: [{turn: 2, role: assistant, content: a}]}
+        expect:
+          assert:
+            - "{{ fb_row is None and fb_case is None and fb_day_delta == {} }}"
+
+  - step_name: plan-feedback-day
+    test_cases:
+      - id: counters-move-and-never-go-negative
+        input:
+          uid: u1
+          fb_day: "2026-11-29"
+          fb_day_delta: {up: 1, down: -1}
+          fb_shared: false
+          old_feedback: {rating: down}
+          feedback_day: {up: 3, down: 0, implicit_down: 2, shared: 1}
+        expect:
+          assert:
+            - "{{ {k: fb_day_row[k] for k in ['up', 'down', 'implicit_down', 'shared']} == {'up': 4, 'down': 0, 'implicit_down': 2, 'shared': 1} }}"
+            - "{{ fb_day_row['day'] == '2026-11-29' and fb_day_row['user_id'] == 'u1' and fb_day_row['schema_version'] == 1 }}"
+
+      - id: a-first-share-is-counted-once
+        input:
+          uid: u1
+          fb_day: "2026-11-29"
+          fb_day_delta: {down: 1}
+          fb_shared: true
+          old_feedback:
+          feedback_day: {}
+        expect:
+          assert:
+            - "{{ fb_day_row['down'] == 1 and fb_day_row['shared'] == 1 and fb_day_row['up'] == 0 }}"

@@ -4,7 +4,7 @@
 # ================================================================================
 # A `kind: wfspec` profile: subagent.claude runs claude_agent.query on the agent
 # worker with web search and the bridged tools. Reached by routing or /claude, never
-# by an implicit handoff from rag (F10). Gated by requires.worker: agent.
+# by an implicit handoff from rag (F10). Gated by requires.worker: claude_agent.
 # ================================================================================
 header:
   schema_version: 2.0.0
@@ -17,7 +17,7 @@ context:
     mode: sync
     route_description: "A question that needs current information from the web, or open-ended research beyond the moco documentation."
     examples: ["what changed in the latest temporal python sdk release?", "compare moco with airflow"]
-    requires: {worker: agent, not_guest: true}
+    requires: {worker: claude_agent, not_guest: true}
     needs_rewrite: true
     budget_sec: 100
     estimated_sec: 80

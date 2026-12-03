@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { getSession, HarnessCallError, sendTurn, submitFeedback } from '@/lib/agent-api';
+import { getSession, HarnessCallError, sendTurn, submitFeedback, type FeedbackDetail } from '@/lib/agent-api';
 import { mintTraceId, openProgressStream, type TurnProgress } from '@/lib/progress-stream';
 import { useAuth } from '@/lib/auth/auth-context';
 import { useAgent } from '@/lib/agent-context';
@@ -200,11 +200,11 @@ export function useChat({ sessionId, onTurnComplete }: UseChatOptions): UseChatR
   );
 
   const rate = useCallback(
-    async (messageId: string, rating: 'up' | 'down') => {
+    async (messageId: string, rating: 'up' | 'down', detail?: FeedbackDetail) => {
       const message = messages.find((m) => m.id === messageId);
       if (!message || message.turn === undefined) return;
       const token = await getAuthToken();
-      await submitFeedback(agentId, { sessionId, turn: message.turn, rating }, token);
+      await submitFeedback(agentId, { sessionId, turn: message.turn, rating, ...detail }, token);
       setMessages((prev) => prev.map((m) => (m.id === messageId ? { ...m, feedback: rating } : m)));
     },
     [agentId, sessionId, messages, getAuthToken]

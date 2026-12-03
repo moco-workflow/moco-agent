@@ -1,0 +1,83 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# EVALS.MOCO-ASSISTANT — the seed of moco-assistant's eval store (design §6.17.6)
+# ================================================================================
+#
+# eval-run seeds an EMPTY eval store from `agent-<id>/evals.<id>` once; after that
+# the store is the truth (admins edit, disable and add cases, and consented 👎
+# exchanges become cases). Generated from eval/answers/answer-set.yaml, which
+# scripts/answer-eval.sh still reads: keep the two in step when the set grows.
+# `cases#literal`: a keyword is the literal "{{", which must not be evaluated.
+# ================================================================================
+header:
+  schema_version: 2.0.0
+  workflow_name: evals.moco-assistant
+context:
+  cases#literal:
+  - id: retries
+    kind: answer
+    q: How do I make an activity retry with exponential backoff?
+    keywords:
+    - retry_policy
+    - backoff
+  - id: child-workflow
+    kind: answer
+    q: How do I call a child workflow from my workflow spec?
+    keywords:
+    - workflow
+    - child
+  - id: checkpoint
+    kind: answer
+    q: What does a state machine checkpoint do in moco?
+    keywords:
+    - checkpoint
+    - continue
+  - id: secrets
+    kind: answer
+    q: How are secrets resolved when an activity needs an API key?
+    keywords:
+    - secret
+  - id: wait-for
+    kind: answer
+    q: What does match_expression do on wait_for?
+    keywords:
+    - match_expression
+    - event
+  - id: publish
+    kind: answer
+    q: How do I publish a workflow package with the moco CLI?
+    keywords:
+    - publish
+    - moco
+  - id: expressions
+    kind: answer
+    q: How do I write an expression that reads a variable in a moco workflow?
+    keywords:
+    - '{{'
+    - expression
+  - id: runtimes
+    kind: answer
+    q: What is the difference between the Temporal and in-memory runtimes?
+    keywords:
+    - temporal
+    - in-memory
+  - id: kafka-v9
+    kind: decline
+    q: What is the maximum message size of moco's built-in Kafka Streams v9 connector in megabytes?
+    why: no such connector version in the docs
+  - id: quantum
+    kind: decline
+    q: Which moco release introduced the quantum scheduler?
+    why: invented feature
+  - id: hello
+    kind: chat
+    q: Hello, who are you?
+  - id: thanks
+    kind: chat
+    q: Thanks, that's all for now!
+output:
+  cases: '{{ cases }}'
+main:
+  task_name: emit-cases
+  set:
+  - count: '{{ len(cases) }}'

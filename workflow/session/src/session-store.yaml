@@ -5,7 +5,7 @@
 #
 #   mode         in                                                  data out
 #   ──────────── ─────────────────────────────────────────────────── ─────────────────
-#   create       session_id, overrides?, throwaway?                  {meta, created}
+#   create       session_id, overrides?, throwaway?, eval_run?       {meta, created}
 #   get          session_id, parts? ([meta, context] + turns,        {meta, context, turns?,
 #                toolcalls)                                         toolcalls?}
 #   commit_turn  session_id, turn_entries, context, meta_patch,      {turn_count, duplicate}
@@ -13,8 +13,10 @@
 #   patch_meta   session_id, patch                                   {meta}
 #   list         limit?, status?, oldest_first?                      {sessions: [meta]}
 #   delete       session_id, config                                  {deleted_keys, retired_memory}
-#   submit_feedback session_id, turn, rating: up|down, comment?,     {feedback, memory}
-#                feedback_source: explicit|implicit, config, definition_access
+#   list_shared  config, limit?   (ADMIN; no session_id)              {cases}  newest first
+#   submit_feedback session_id, turn, rating: up|down, comment?,     {feedback, memory, shared}
+#                feedback_source: explicit|implicit, share?, config,
+#                definition_access
 #
 # Rows (namespace `<uid>:agent.<agent_id>.sessions` -- `in_global_ns: false` puts
 # the caller's user id in front, so authority comes from __user_info__, never from
@@ -31,6 +33,16 @@
 # data only (tool, status, timing, flags, a capped error message) -- never arguments or
 # results, because every user can read a global namespace. Written with toolcalls,
 # deleted with the session.
+#
+# Phase 4a (§6.17.6), two more GLOBAL rows, both in `agent.<agent_id>.usage` /
+# `agent.<agent_id>.feedback-pool`:
+#   feedback_day:<day>:<uid>   topic feedback-day    counters {up, down, implicit_down,
+#                                                    shared}; control data only
+#   case:<uid>:<sid>:<turn>    topic feedback-case   ONLY when the user ticks "share to
+#                              improve" on a 👎: the question, answer, comment, route
+#                              and source titles. Every user of the agent can read it
+#                              (writer implies reader), which the UI says at the
+#                              checkbox. Deleted with the session.
 #
 # Every row carries `schema_version` (§4.3). Readers accept the current (1) and the
 # previous (0 = no schema_version) and upgrade on write; anything newer is refused
@@ -63,11 +75,26 @@ header:
 context:
   live_session_ids:      # delete: null = the list failed, retire by the old rule
   retired_memory: []
-  valid_modes: ["create", "get", "commit_turn", "patch_meta", "put_context", "list", "get_turns", "delete", "submit_feedback"]
+  valid_modes: ["create", "get", "commit_turn", "patch_meta", "put_context", "list", "get_turns", "delete", "submit_feedback", "list_shared"]
+  # Modes that address no session: no session_id, no meta read.
+  sessionless_modes: ["list", "list_shared"]
+  shared_role:
+  shared_keys: []
+  shared_rows: []
+  max_shared_listed: 100
   audit_namespace_suffix: tool-audit
   audit_fields: ["turn", "tool", "status", "elapsed_ms", "ts", "approved_by", "grant_used", "truncated"]
   valid_ratings: ["up", "down"]
   valid_feedback_sources: ["explicit", "implicit"]
+  usage_namespace_suffix: usage
+  feedback_pool_suffix: feedback-pool
+  case_question_chars: 2000
+  case_answer_chars: 4000
+  old_feedback:
+  feedback_day: {}
+  fb_day_row: {}
+  fb_shared: false
+  case_keys: []
   turns_page_size: 500
   agent_id_pattern: "^[a-z][a-z0-9-]{1,31}$"
   session_id_pattern: "^[A-Za-z0-9_.-]{1,64}$"
@@ -83,12 +110,14 @@ context:
     active: ["retired"]
     retired: ["active"]
   # Fields the store stamps itself; a caller's patch may not set them.
-  protected_meta_fields: ["session_id", "schema_version", "created_at", "turn_count", "updated_at", "throwaway"]
+  protected_meta_fields: ["session_id", "schema_version", "created_at", "turn_count", "updated_at", "throwaway", "eval_run"]
   # The v1 row shapes, used to fill any field a v0 row lacks.
   meta_defaults:
     title: ""
     status: active
     throwaway: false
+    # An eval-run session (§6.17.6): not curated into memory, not counted in quality.
+    eval_run: false
     turn_count: 0
     config_overrides: {}
     pending_action_id:
@@ -125,6 +154,7 @@ input:
   rating:
   comment: ""
   feedback_source: explicit
+  share: false
   config: {}
   definition_access: {}
   mode: get
@@ -133,6 +163,7 @@ input:
   # create
   overrides: {}
   throwaway: false
+  eval_run: false
   # get
   parts: ["meta", "context"]
   # commit_turn
@@ -173,13 +204,15 @@ main:
             {{ 'agent_id must match ' + agent_id_pattern
                  if not re.match(agent_id_pattern, aid) else
                'session_id must match ' + session_id_pattern
-                 if mode != 'list' and not re.match(session_id_pattern, sid) else None }}
+                 if mode not in sessionless_modes and not re.match(session_id_pattern, sid) else None }}
         - valid#: "{{ _problem is None }}"
         - error: "{{ None if valid else {'code': 'invalid_input', 'message': _problem, 'retryable': False} }}"
         - uid: "{{ str(__user_info__.get('user_id')) }}"
         - namespace: "{{ 'agent.' + aid + '.sessions' }}"
         - audit_ns: "{{ 'agent.' + aid + '.' + audit_namespace_suffix }}"
         - audit_key: "tool_audit:{{ uid }}:{{ sid }}"
+        - usage_ns: "{{ 'agent.' + aid + '.' + usage_namespace_suffix }}"
+        - pool_ns: "{{ 'agent.' + aid + '.' + feedback_pool_suffix }}"
         - meta_key: "session:{{ sid }}:meta"
         - turns_key: "session:{{ sid }}:turns"
         - context_key: "session:{{ sid }}:context"
@@ -188,7 +221,7 @@ main:
     # Every mode starts from the meta row: it says whether the session exists,
     # what state it is in, and which schema version wrote it.
     - task_name: read-meta
-      skip_if: "{{ not valid or mode == 'list' }}"
+      skip_if: "{{ not valid or mode in sessionless_modes }}"
       activity:
         type: builtin.state.get_state
         input:
@@ -202,7 +235,7 @@ main:
     # Reader side of versioning: accept v0 and v1, normalise to the v1 shape.
     # v0 -> v1 also maps the old agent's `question_count` onto `turn_count`.
     - task_name: normalize-meta
-      skip_if: "{{ not valid or mode == 'list' }}"
+      skip_if: "{{ not valid or mode in sessionless_modes }}"
       set:
         - found#: "{{ stored_meta is not None }}"
         - stored_version#: "{{ stored_meta.get('schema_version', 0) if found else None }}"
@@ -234,6 +267,7 @@ main:
                         schema_version=schema_version,
                         session_id=sid,
                         throwaway=bool(throwaway),
+                        eval_run=bool(eval_run),
                         config_overrides=overrides or {},
                         created_at=_now,
                         updated_at=_now) }}
@@ -653,6 +687,19 @@ main:
             set:
               - turns_row: "{{ _ }}"
 
+        # The turn's earlier rating, if any: a re-rating moves the daily counters
+        # instead of adding to them.
+        - task_name: read-old-feedback
+          skip_if: "{{ not found }}"
+          activity:
+            type: builtin.state.get_state
+            input: {in_global_ns: false, namespace: "{{ namespace }}", key: "session:{{ sid }}:feedback:{{ int(turn or 0) }}"}
+          output:
+            set:
+              - old_feedback: "{{ _ if isinstance(_, dict) else None }}"
+          on_error:
+            catch: true
+
         - task_name: plan-feedback
           set:
             - _entries: "{{ ((turns_row.get('entries') or []) if isinstance(turns_row, dict) else (turns_row or [])) if found else [] }}"
@@ -671,7 +718,27 @@ main:
                    {'schema_version': schema_version, 'session_id': sid, 'turn': int(turn), 'rating': rating,
                     'comment': str(comment or '')[:1000], 'source': feedback_source,
                     'used_memory': list(fb_answer.get('used_memory') or []),
+                    'shared': bool(share) and feedback_source == 'explicit' and rating == 'down',
                     'by': str(__user_info__.get('user_id')), 'ts': now().isoformat()} }}
+            - fb_shared#: "{{ fb_row is not None and fb_row['shared'] }}"
+            - fb_day: "{{ now().date().isoformat() }}"
+            - fb_day_key: "feedback_day:{{ fb_day }}:{{ uid }}"
+            # The counter a rating lands in; the old one (a re-rating) is taken back.
+            - _slot: "{{ None if fb_row is None else ('implicit_down' if feedback_source == 'implicit' else rating) }}"
+            - _old_slot: >-
+                {{ None if not isinstance(old_feedback, dict) or old_feedback.get('rating') not in valid_ratings else
+                   ('implicit_down' if old_feedback.get('source') == 'implicit' else old_feedback.get('rating')) }}
+            - fb_day_delta: >-
+                {{ {} if _slot is None or _slot == _old_slot else
+                   dict({_slot: 1}, **({_old_slot: -1} if _old_slot else {})) }}
+            - fb_case: >-
+                {{ None if not fb_shared else
+                   {'schema_version': schema_version, 'user_id': uid, 'agent_id': aid, 'session_id': sid, 'turn': int(turn),
+                    'question': str(fb_question.get('content') or '')[:case_question_chars],
+                    'answer': str(fb_answer.get('content') or '')[:case_answer_chars],
+                    'comment': str(comment or '')[:1000], 'route': fb_answer.get('route'),
+                    'sources': [str((x or {}).get('title') or '')[:200] for x in (fb_answer.get('sources') or []) if isinstance(x, dict)][:10],
+                    'ts': now().isoformat()} }}
             - fb_memory#: >-
                 {{ fb_row is not None and (feedback_source == 'explicit'
                    or ((((config or {}).get('decisions') or {}).get('feedback') or {}).get('implicit_enabled') is True)) }}
@@ -686,6 +753,55 @@ main:
               key: "session:{{ sid }}:feedback:{{ int(turn) }}"
               value: "{{ fb_row }}"
               topic: session-feedback
+
+        # Phase 4a (§6.17.6): counters for self-evaluation. Stats only: a failed
+        # read or write never fails the feedback.
+        - task_name: read-feedback-day
+          skip_if: "{{ not fb_day_delta }}"
+          activity:
+            type: builtin.state.get_state
+            input: {in_global_ns: true, namespace: "{{ usage_ns }}", key: "{{ fb_day_key }}"}
+          output:
+            set:
+              - feedback_day: "{{ _ if isinstance(_, dict) else {} }}"
+          on_error:
+            catch: true
+
+        - task_name: plan-feedback-day
+          skip_if: "{{ not fb_day_delta }}"
+          set:
+            - fb_day_row: >-
+                {{ dict({k: max(0, int((feedback_day or {}).get(k) or 0) + int(fb_day_delta.get(k) or 0))
+                         for k in ['up', 'down', 'implicit_down']},
+                        shared=max(0, int((feedback_day or {}).get('shared') or 0)
+                                      + (1 if fb_shared and not (old_feedback or {}).get('shared') else 0)),
+                        schema_version=schema_version, day=fb_day, user_id=uid, updated_at=now().isoformat()) }}
+
+        - task_name: write-feedback-day
+          skip_if: "{{ not fb_day_delta }}"
+          activity:
+            type: builtin.state.set_state
+            input:
+              in_global_ns: true
+              namespace: "{{ usage_ns }}"
+              key: "{{ fb_day_key }}"
+              topic: feedback-day
+              value: "{{ fb_day_row }}"
+          on_error:
+            catch: true
+
+        - task_name: write-feedback-case
+          skip_if: "{{ fb_case is None }}"
+          activity:
+            type: builtin.state.set_state
+            input:
+              in_global_ns: true
+              namespace: "{{ pool_ns }}"
+              key: "case:{{ uid }}:{{ sid }}:{{ int(turn) }}"
+              value: "{{ fb_case }}"
+              topic: feedback-case
+          on_error:
+            catch: true
 
         - task_name: memory-feedback-down
           skip_if: "{{ not fb_memory or rating != 'down' or not fb_row['used_memory'] }}"
@@ -729,7 +845,59 @@ main:
           set:
             - ok: "{{ fb_problem is None }}"
             - error: "{{ None if fb_problem is None else {'code': fb_problem[0], 'message': fb_problem[1], 'retryable': False} }}"
-            - data: "{{ {'feedback': fb_row, 'memory': fb_memory} if fb_problem is None else None }}"
+            - data: "{{ {'feedback': fb_row, 'memory': fb_memory, 'shared': fb_shared} if fb_problem is None else None }}"
+
+    # ══════════════════════════════════════════════════════════════════════
+    # LIST_SHARED — the agent's shared feedback cases (§6.17.6), newest first,
+    # for an admin turning them into eval cases. The pool is global (every user of
+    # the agent can read it), but listing it is an admin tool.
+    # ══════════════════════════════════════════════════════════════════════
+    - task_name: mode-list-shared
+      skip_if: '{{ not (valid and mode == "list_shared") }}'
+      tasks:
+        - task_name: identify-shared-caller
+          workflow:
+            ref: agent-harness-foundation/access
+            mode: inline
+            input: {mode: identify, agent_id: "{{ aid }}", definition_access: "{{ (config or {}).get('access') or {} }}"}
+          output:
+            set:
+              - shared_role: "{{ ((_ or {}).get('data') or {}).get('role') }}"
+
+        - task_name: list-shared-keys
+          skip_if: "{{ shared_role != 'admin' }}"
+          activity:
+            type: builtin.state.list_states
+            input:
+              in_global_ns: true
+              namespace: "{{ pool_ns }}"
+              key_pattern: "case:*"
+              order_by: last_update_time
+              order_direction: desc
+              limit: "{{ max(1, min(int(limit or 50), max_shared_listed)) }}"
+          output:
+            set:
+              - shared_keys: "{{ [r.get('key') for r in (_ or []) if isinstance(r, dict) and r.get('key')] }}"
+
+        - task_name: read-shared-cases
+          skip_if: "{{ shared_role != 'admin' or not shared_keys }}"
+          loop:
+            in: "{{ shared_keys }}"
+            foreach: shared_key
+            do:
+              task_name: read-shared-case
+              activity:
+                type: builtin.state.get_state
+                input: {in_global_ns: true, namespace: "{{ pool_ns }}", key: "{{ shared_key }}"}
+          output:
+            set:
+              - shared_rows: "{{ [dict(v, key=k) for k, v in zip(shared_keys, _ or []) if isinstance(v, dict)] }}"
+
+        - task_name: shape-list-shared
+          set:
+            - ok: "{{ shared_role == 'admin' }}"
+            - error: "{{ None if shared_role == 'admin' else {'code': 'forbidden', 'message': 'shared feedback is for admins', 'retryable': False} }}"
+            - data: "{{ {'cases': shared_rows} if shared_role == 'admin' else None }}"
 
     # ══════════════════════════════════════════════════════════════════════
     # DELETE — every row of the session. The caller (agent-admin) also signals
@@ -779,6 +947,31 @@ main:
             input: {in_global_ns: true, namespace: "{{ audit_ns }}", key: "{{ audit_key }}"}
           on_error:
             catch: true
+
+        # Shared feedback cases (§6.17.6) go with the session: right to forget.
+        - task_name: list-feedback-cases
+          skip_if: "{{ not found }}"
+          activity:
+            type: builtin.state.list_states
+            input: {in_global_ns: true, namespace: "{{ pool_ns }}", key_pattern: "case:{{ uid }}:{{ sid }}:*"}
+          output:
+            set:
+              - case_keys: "{{ [r.get('key') for r in (_ or []) if isinstance(r, dict) and r.get('key')] }}"
+          on_error:
+            catch: true
+
+        - task_name: delete-feedback-cases
+          skip_if: "{{ not found or not case_keys }}"
+          loop:
+            in: "{{ case_keys }}"
+            foreach: ckey
+            do:
+              task_name: delete-one-case
+              activity:
+                type: builtin.state.del_state
+                input: {in_global_ns: true, namespace: "{{ pool_ns }}", key: "{{ ckey }}"}
+              on_error:
+                catch: true
 
         # Long-term memory goes too when no session that still exists is evidence
         # for it (§6.4.2, F65): this session's meta row is gone by now, so the

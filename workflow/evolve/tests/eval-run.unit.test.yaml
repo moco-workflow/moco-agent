@@ -1,0 +1,115 @@
+test_type: unit-test
+
+# eval-run (plan-19 step 4): the scoring rules (scripts/answer-eval.sh's), the judge
+# attached by case id, and regressions against the previous run.
+
+wfspec:
+  name: eval-run
+
+test_groups:
+  - step_name: score-cases
+    test_cases:
+      - id: each-kind-is-scored-by-its-rule
+        input:
+          proceed: true
+          picked:
+            - {id: retries, kind: answer, q: "retries?", keywords: [retry_policy, backoff]}
+            - {id: thin, kind: answer, q: "thin?", keywords: [a, b, c]}
+            - {id: quantum, kind: decline, q: "quantum?"}
+            - {id: invented, kind: decline, q: "kafka v9?"}
+            - {id: hello, kind: chat, q: "hi"}
+            - {id: lost, kind: answer, q: "x?", keywords: [x]}
+          turns:
+            - {status: ok, answer: "Set retry_policy with backoff_coefficient.", route: rag, sources: [{url: "u1"}]}
+            - {status: ok, answer: "a only", route: rag, sources: [{url: "u2"}]}
+            - {status: ok, answer: "The documentation does not mention a quantum scheduler.", route: rag, sources: []}
+            - {status: ok, answer: "It is 12 MB.", route: rag, sources: [{url: "u3"}]}
+            - {status: ok, answer: "Hi! I am the moco assistant.", route: chat, sources: []}
+            -
+        expect:
+          assert:
+            - "{{ [s['ok'] for s in scored] == [True, False, True, False, True, False] }}"
+            - "{{ scored[0]['keyword_coverage'] == 1.0 and scored[1]['keyword_coverage'] == 0.33 }}"
+            - "{{ scored[2]['keyword_coverage'] is None and scored[0]['sources'] == 1 }}"
+            - "{{ scored[5]['status'] == 'error' and scored[5]['answer'] == '' }}"
+            # Only answered answer/decline cases are judged.
+            - "{{ [j['question'] for j in judge_items] == ['retries?', 'thin?', 'quantum?', 'kafka v9?'] }}"
+            - "{{ judge_items[0]['keywords'] == ['retry_policy', 'backoff'] }}"
+
+      - id: a-declined-status-counts-as-a-decline
+        input:
+          proceed: true
+          picked: [{id: quantum, kind: decline, q: "quantum?"}]
+          turns: [{status: declined, answer: "Sorry, no.", sources: []}]
+        expect:
+          assert:
+            - "{{ scored[0]['ok'] == True }}"
+
+      - id: a-turn-that-did-not-answer-is-not-judged
+        input:
+          proceed: true
+          picked: [{id: retries, kind: answer, q: "retries?", keywords: [x]}, {id: quantum, kind: decline, q: "quantum?"}]
+          turns: [{status: error, answer: "I can't answer yet: my inference model is not set up."}, {status: ok, answer: "Not in the docs."}]
+        expect:
+          assert:
+            - "{{ [j['question'] for j in judge_items] == ['quantum?'] }}"
+
+      - id: a-chat-case-that-errors-is-not-ok
+        input:
+          proceed: true
+          picked: [{id: hello, kind: chat, q: "hi"}]
+          turns: [{status: error, answer: "Sorry, something went wrong.", sources: []}]
+        expect:
+          assert:
+            - "{{ scored[0]['ok'] == False }}"
+
+  - step_name: attach-judge
+    test_cases:
+      - id: judge-results-follow-the-judged-cases-in-order
+        input:
+          proceed: true
+          scored:
+            - {id: retries, kind: answer, status: ok, answer: "a", ok: true}
+            - {id: hello, kind: chat, status: ok, answer: "hi", ok: true}
+            - {id: empty, kind: answer, status: ok, answer: "", ok: false}
+            - {id: broken, kind: answer, status: error, answer: "Sorry", ok: false}
+            - {id: quantum, kind: decline, status: ok, answer: "no", ok: true}
+          judge_results:
+            - {ok: true, data: {nouls: {correct: 0.9, helpful: 0.8}}}
+            - {ok: false, error: {code: unavailable}}
+        expect:
+          assert:
+            - "{{ [s.get('judge') for s in scored] == [{'correct': 0.9, 'helpful': 0.8}, None, None, None, None] }}"
+
+  - step_name: summarise-run
+    test_cases:
+      - id: flips-since-the-previous-run-are-listed
+        input:
+          proceed: true
+          started_at: "2026-11-29T01:00:00"
+          previous:
+            run_id: r20261128010000abcd
+            cases: [{id: retries, ok: true}, {id: quantum, ok: false}, {id: hello, ok: true}]
+          scored:
+            - {id: retries, kind: answer, status: ok, keyword_coverage: 0.5, ok: false, judge: {correct: 0.4}}
+            - {id: quantum, kind: decline, status: ok, keyword_coverage: null, ok: true, judge: {declines: 0.9}}
+            - {id: hello, kind: chat, status: error, keyword_coverage: null, ok: false, judge: null}
+            - {id: new-case, kind: chat, status: ok, keyword_coverage: null, ok: true, judge: null}
+        expect:
+          assert:
+            - "{{ regressions == ['retries', 'hello'] and improvements == ['quantum'] }}"
+            - "{{ summary['cases'] == 4 and summary['ok'] == 2 and summary['ok_rate'] == 0.5 }}"
+            - "{{ summary['by_kind'] == {'answer': 0.0, 'chat': 0.5, 'decline': 1.0} }}"
+            - "{{ summary['keyword_coverage'] == 0.5 and summary['judge_correct'] == 0.4 and summary['judged'] == 1 }}"
+            - "{{ summary['errors'] == 1 and summary['previous_run_id'] == 'r20261128010000abcd' }}"
+            - "{{ run_record['cases'] == scored and run_record['started_at'] == '2026-11-29T01:00:00' }}"
+
+      - id: a-first-run-has-no-flips
+        input:
+          proceed: true
+          started_at: "2026-11-29T01:00:00"
+          previous: {}
+          scored: [{id: retries, kind: answer, status: ok, keyword_coverage: 1.0, ok: true, judge: null}]
+        expect:
+          assert:
+            - "{{ regressions == [] and improvements == [] and summary['judge_correct'] is None and summary['previous_run_id'] is None }}"

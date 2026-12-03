@@ -3,7 +3,7 @@
 # AGENT-CLI — the synchronous chat entry point (design §6.15.1)
 # ================================================================================
 #
-#   in   {agent_id?, message | question, session_id?, message_id?}
+#   in   {agent_id?, message | question, session_id?, message_id?, eval_run?}
 #   out  {answer, sources, session_id, message_id, turn, workflow_id, route,
 #         status: ok|declined|needs_approval|async_started|error|clarify|busy,
 #         pending_action, clarify, job, setup}
@@ -24,6 +24,9 @@
 # - On a 120s timeout the turn goes on in the entity; the caller gets
 #   `status: error` with the workflow_id and message_id, and the answer appears in
 #   the transcript later.
+#
+# - `eval_run` (§6.17.6, eval-run only): honoured only for a minted throwaway session;
+#   its turns are neither curated into memory nor counted in the quality rows.
 #
 # `workflow_id` is THIS run's id (for traceview), not the session's: the session is
 # one workflow for the whole conversation.
@@ -69,6 +72,7 @@ input:
   # feedback?}.
   # With an action the message may be empty (the router's pending_reply fast path).
   action:
+  eval_run: false
 
 output: '{{ cli_result }}'
 
@@ -116,6 +120,7 @@ main:
             agent_id: "{{ aid }}"
             session_id: "{{ sid }}"
             throwaway: "{{ throwaway }}"
+            eval_run: "{{ eval_run is True and throwaway }}"
 
     - task_name: start-wait
       set:

@@ -16,3 +16,26 @@ test_cases:
       assert:
         - "{{ data['sessions'] == 3 and data['totals']['turns'] == 6 and data['totals']['tokens_in'] == 320 and data['totals']['tool_calls'] == 2 }}"
         - "{{ data['by_route'] == {'chat': {'sessions': 1, 'turns': 1}, 'rag': {'sessions': 2, 'turns': 5}} and data['tools'][0]['name'] == 'k8s_list_pods' }}"
+        - "{{ data['decided_by'] == {} and data['classifier_degraded'] == False }}"
+
+  # F72: who routed each turn, and the degraded-classifier flag.
+  - id: deciders-are-counted-and-a-failing-classifier-is-flagged
+    input: {op: usage_report, agent_id: moco}
+    mocks:
+      - step_name: list-sessions
+        _: {ok: true, data: {sessions: [{last_route: rag, usage: {turns: 4, router_default: 3, router_system_one: 1}}, {last_route: chat, usage: {turns: 2, router_fast_path: 2}}]}}
+      - {step_name: read-tool-stats, _: {ok: true, data: {stats: []}}}
+    expect:
+      assert:
+        - "{{ data['decided_by'] == {'default': 3, 'fast_path': 2, 'system_one': 1} }}"
+        - "{{ data['classifier_degraded'] == True }}"
+
+  - id: a-healthy-classifier-is-not-flagged
+    input: {op: usage_report, agent_id: moco}
+    mocks:
+      - step_name: list-sessions
+        _: {ok: true, data: {sessions: [{last_route: rag, usage: {turns: 5, router_default: 1, router_system_one: 4}}]}}
+      - {step_name: read-tool-stats, _: {ok: true, data: {stats: []}}}
+    expect:
+      assert:
+        - "{{ data['classifier_degraded'] == False }}"

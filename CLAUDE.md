@@ -61,6 +61,17 @@ is at the top of `docs/plan-00-overview.md`; per phase:
   at each idle stop: reaping, retention, memory caps; `job-manager reconcile`: stuck jobs);
   cross-user aggregates read global rows keyed by user, control data only (usage, tool audit,
   the opt-in `memory.long_term.promotion` pool). The janitor is only the cost rollup.
+- **Phase 4a built (harness 0.16.1, `agent-harness-evolve` 0.1.1, 2026-11-30)**: quality counters in the
+  `usage_day` row, `decided_by` / `classifier_degraded` (F72), feedback counters and the opt-in feedback
+  pool, `agent-cli eval_run`, `eval-store` / `eval-run` / `eval-run-all` (nightly schedule installed
+  paused), `qset.eval.judge`, `admin.evolution`, UI 👎 form and Activity → Health. Next: 4b (the
+  `moco-evolve` toolkit, blocked on platform P-1–P-3), F78 (protect the evolve namespaces), F79.
+- **Phase 4 designed (2026-11-29): self-evolution** (design §6.17, `docs/plan-19-self-evolution.md`,
+  platform side `moco-core/docs/self-evolving-runtime.md`). Build/test/publish/release are moco
+  workflows (`sys.run_test`, `sys.deploy.package.*`) exposed as the `moco-evolve` toolset an admin
+  enables per agent, each tool `auto` or `approve`, run as the caller. New package
+  `agent-harness-evolve`; the evolver agent; harness self-improvement behind gates and a protected
+  core. Findings F71–F77; 4b is blocked on platform P-1–P-3 (F74, F76).
 - **Open platform / ops findings**: F52, plan-00 §6 (F50 closed, F51 obsolete). F47 (one dev worker's concurrency) and F46
   (local classifier latency) are Low: dev-machine limits, solved by more worker instances or a
   faster classifier backend.
@@ -74,9 +85,9 @@ download a browser. Vite does not watch `/mnt/c`, so restart `npm run dev` after
 | File | What it is | Authority |
 | --- | --- | --- |
 | `docs/design.md` | The design (draft v4.3): Part I harness, Part II reference agent, Part III delivery. The "Changes from …" sections at the top summarise v4.3 (measurements), v4.2 (DSL v2) and v4.1 (phase 0) | **Source of truth** for behaviour and contracts |
-| `docs/plan-00-overview.md` | Build order, phase cross-walk, shared conventions, **review findings F1–F70** (with status; F35–F41 from phase 0, F42–F43 from the DSL v2 migration, F44–F47 from plans 05, 09, 14 and 18, F48 namespace admins, F49–F53 from phase 2, F54–F65 from phase 3, F66–F70 since), simplifications S1–S14 | Source of truth for build order and open findings |
+| `docs/plan-00-overview.md` | Build order, phase cross-walk, shared conventions, **review findings F1–F79** (with status; F35–F41 from phase 0, F42–F43 from the DSL v2 migration, F44–F47 from plans 05, 09, 14 and 18, F48 namespace admins, F49–F53 from phase 2, F54–F65 from phase 3, F66–F70 since, F71–F77 from the phase-4 design, F78–F79 from phase 4a), simplifications S1–S14 | Source of truth for build order and open findings |
 | `docs/plan-00a-walking-skeleton.md` | Phase 0: walking skeleton + measurements | Where work starts |
-| `docs/plan-01` … `docs/plan-18` | One implementation plan per top-level module, numbered in build (dependency) order. `plan-15` is only a pointer (telemetry was folded into `plan-14`) | Per-module roadmap |
+| `docs/plan-01` … `docs/plan-19` | One implementation plan per top-level module, numbered in build (dependency) order. `plan-15` is only a pointer (telemetry was folded into `plan-14`); `plan-19` is phase 4, self-evolution | Per-module roadmap |
 | `docs/agent-permission.md` | Reader's guide to roles and permissions (denied / guest / user / admin, namespace admins), summarising design §6.13 | Summary only: design.md wins |
 | `docs/agent-tools.md` | Reader's guide to tools: what ships, how a turn uses them, how to enable and control them, summarising design §6.9 | Summary only: design.md wins |
 | `docs/proposal-namespace-admin.md` | The proposal behind F48 (namespace admins as agent admins) | Historical: the decision is in design §6.13 |
@@ -99,7 +110,7 @@ a reason that wasn't known then, usually a phase-0 measurement.
 
 ```
 moco-agent/
-├── docs/                      # design.md, plan-00, plan-00a, plan-01 … plan-18
+├── docs/                      # design.md, plan-00, plan-00a, plan-01 … plan-19
 ├── workflow/<pkg>/            # the harness: one package per module (plan-00 §4)
 │   ├── moco.json              # harness → agent-harness, tools → agent-harness-tools, ...
 │   ├── src/*.yaml             # flat within the package; main: <package>.yaml
@@ -119,7 +130,7 @@ prompt-render, llm-invoke, decide, hook-runner, claude-capabilities), `-prompts`
 qset.*, profile.*), `-session` (agent-session, session-store, conversation-compactor, hitl,
 session-probe, profile-availability), `-loop` (agent-loop, context-builder,
 query-router, guard), `-tools`, `-knowledge`, `-memory`, `-jobs`, `-ops` (janitor, schedules,
-keep-warm, conformance-kit). The engine loads a whole package per resolved wfspec, and every
+keep-warm, conformance-kit), `-evolve` (eval-store, eval-run, eval-run-all; phase 4). The engine loads a whole package per resolved wfspec, and every
 break-away child starts empty: that is why the harness is split (F66).
 
 **Refs across packages.** A bare name resolves only inside packages already loaded in the run,
@@ -130,6 +141,10 @@ expressions follow the same rule. A new wfspec goes into its module's package; r
 `scripts/check-packages.py` after any change that adds a wfspec or a ref -- it exits non-zero
 on drift. Inside a package `src/` stays flat: the CLI bundler and test runner only look beside
 the file (F41).
+
+**Publish order.** `scripts/dev-stage.sh harness` publishes `prompts` before `foundation`:
+prompt-render's catalog names every harness prompt, and agent-registry refuses every agent whose
+catalog names one not yet deployed. A new prompt or qset must reach the stage before its catalog entry.
 
 **Versions.** Each harness package has its own `moco.json` version; bump only the packages that
 changed (a re-publish of an existing version is silently ignored). The harness version is
@@ -205,8 +220,9 @@ raise it, don't just code it.
   at deploy) upserts one per job, running as the installing admin, and keeps an admin's
   pause/resume across redeploys. Operate them with the moco UI (Schedules) or `moco schedule`;
   there is no harness scheduler entity. Schedules live in Temporal: a reset Temporal dev
-  server loses them, so re-run `agent-schedules install` after one. No embeddings activity (the `llama_index.*` activities
-  embed internally), and no compare-and-set on `builtin.state` (P15): where a background job
+  server loses them, so re-run `agent-schedules install` after one. `llama_index.embed` returns
+  vectors for arbitrary text (stateless, ≤ 500 per call, premium); use it to retrieve, cluster and
+  pre-filter, never to decide (design §6.17.5). No compare-and-set on `builtin.state` (P15): where a background job
   must not overwrite a newer writer, the owner checks a guard field before writing (see
   `source-registry patch`'s `if_refreshing`). MCP tools can be listed with `mcp.list_tools`
   (P14), hashes included.
@@ -322,6 +338,11 @@ scripts/dev-stage.sh && scripts/dev-stage.sh chat "hello"    # deployed, by name
   the output, or unit-test the step that computes it.
 - `agent-session` cannot be driven by events in a test: its decisions live in named `set` tasks
   (`classify-message`, `decide-tick`, ...) and are unit-tested.
+- **A mock sees the workflow's context, not the activity's input.** `_: "{{ ... if key == 'x' ... }}"`
+  on an activity task raises NameError for `key` / `value` / `namespace` unless the workflow has a
+  context variable by that name. Check the value the workflow built (`new_row`, a loop variable).
+  And a failing mock on a task with `on_error: {catch: true}` proves nothing: the error is swallowed.
+  Pin such a task's value in a unit test of the `set` step that builds it.
 - Every row-state-machine module tests each legal *and* illegal transition.
 - Extension points get a conformance-kit case (plan-03).
 - `moco test` and `moco run <file>` report tier `dev` on the local server, so stage-gated

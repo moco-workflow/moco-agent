@@ -11,4 +11,4 @@ test_cases:
     expect:
       assert:
         - "{{ profile['kind'] == 'wfspec' and profile['wfspec'] == {'name': 'subagent.claude'} }}"
-        - "{{ profile['requires']['worker'] == 'agent' and profile['estimated_sec'] < profile['budget_sec'] }}"
+        - "{{ profile['requires']['worker'] == 'claude_agent' and profile['estimated_sec'] < profile['budget_sec'] }}"

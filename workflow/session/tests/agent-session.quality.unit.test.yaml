@@ -1,0 +1,198 @@
+test_type: unit-test
+
+# agent-session, phase 4a (plan-19 steps 2-3, design §6.17.6, F72).
+#
+#   finalize-turn       the router's decided_by is counted in meta.usage (F72)
+#   build-turn-quality  the per-turn quality counters, merged per route into the
+#                       user's daily usage row (control data only)
+
+wfspec:
+  name: agent-session
+
+test_data:
+  config: &config
+    session: {idle_tick_sec: 300, checkpoint_sec: 240, apology_text: "SORRY"}
+    limits: {turn_budget_sec: 110, max_queued_messages: 1, retire_after_idle_sec: 86400, retire_throwaway_after_idle_sec: 600}
+    memory: {short_term: {recent_turns: 2}}
+    decisions: {guard: {grounded_min_p: 0.6}}
+
+test_groups:
+
+  - step_name: finalize-turn
+    test_cases:
+      - id: the-routers-decider-is-counted-in-usage
+        input:
+          config: *config
+          session_id: s1
+          profile: {name: rag}
+          config_version: "d1+a1"
+          budget_sec: 40
+          last_turn_started_at: "2026-11-29T10:00:01"
+          turn_count: 0
+          title: ""
+          recent: []
+          router_result: {route: rag, decided_by: system_one}
+          turn_ctx: {message: "q", message_id: m1, received_at: "2026-11-29T10:00:00"}
+          result: {status: ok, answer: "a", sources: [], usage: {llm_calls: 1}}
+        expect:
+          assert:
+            - "{{ meta_patch['usage']['router_system_one'] == 1 }}"
+            - "{{ meta_patch['usage']['turns'] == 1 }}"
+
+      - id: no-router-result-adds-no-decider-key
+        input:
+          config: *config
+          session_id: s1
+          profile: {name: chat}
+          config_version: "d1+a1"
+          budget_sec: 40
+          last_turn_started_at: "2026-11-29T10:00:01"
+          turn_count: 0
+          title: ""
+          recent: []
+          router_result: {}
+          turn_ctx: {message: "q", message_id: m1, received_at: "2026-11-29T10:00:00"}
+          result: {status: ok, answer: "a", sources: [], usage: {}}
+        expect:
+          assert:
+            - "{{ not any(k.startswith('router_') for k in meta_patch['usage']) }}"
+
+  # eval_run (§6.17.6): an eval session's answers never reach the curator.
+  - step_name: finish-pending
+    test_cases:
+      - id: an-eval-run-answer-is-not-queued-for-the-curator
+        input:
+          meta: {eval_run: true}
+          turn_no: 3
+          turn_ctx: {message: "How do retries work?"}
+          turn_status: ok
+          turn_answer: "Use retry_policy."
+          pa_present: false
+          pending:
+          open_result: {}
+          answer_event: {status: ok, answer: "Use retry_policy."}
+          turn_entries: [{role: user}, {role: assistant, content: "Use retry_policy."}]
+          meta_patch: {usage: {}}
+          turn_audit: []
+          tool_counts: {}
+          result: {grounded_p: 0.9}
+          role: user
+          router_result: {signals: {}}
+          config: {memory: {long_term: {enabled: true, curate_every_turns: 2}}}
+          pending_exchanges: [{turn: 2, user: a, assistant: b}]
+          last_curated_turn: 0
+        expect:
+          assert:
+            - "{{ len(pending_exchanges) == 1 and curate_now == False }}"
+
+      # The control: the same turn in a normal session is queued.
+      - id: the-same-answer-in-a-normal-session-is-queued
+        input:
+          meta: {eval_run: false}
+          turn_no: 3
+          turn_ctx: {message: "How do retries work?"}
+          turn_status: ok
+          turn_answer: "Use retry_policy."
+          pa_present: false
+          pending:
+          open_result: {}
+          answer_event: {status: ok, answer: "Use retry_policy."}
+          turn_entries: [{role: user}, {role: assistant, content: "Use retry_policy."}]
+          meta_patch: {usage: {}}
+          turn_audit: []
+          tool_counts: {}
+          result: {grounded_p: 0.9}
+          role: user
+          router_result: {signals: {}}
+          config: {memory: {long_term: {enabled: true, curate_every_turns: 2}}}
+          pending_exchanges: [{turn: 2, user: a, assistant: b}]
+          last_curated_turn: 0
+        expect:
+          assert:
+            - "{{ len(pending_exchanges) == 2 and curate_now == True }}"
+
+  - step_name: build-turn-quality
+    test_cases:
+      - id: an-ungrounded-unanswered-turn-with-a-tool-error-is-counted
+        input:
+          config: *config
+          turn_status: ok
+          turn_setup:
+          turn_route: rag
+          router_result: {route: rag, decided_by: system_one}
+          turn_audit: [{tool: t1, status: ok}, {tool: t2, status: error}]
+          usage_day: {}
+          result:
+            status: ok
+            grounded_p: 0.4
+            trace: {steps: [{state: retrieving, screening_degraded: false}, {state: checking, grounded_p: 0.4, answered_p: 0.3, check_degraded: false}]}
+        expect:
+          assert:
+            - "{{ turn_quality == {'turns': 1, 'error': 0, 'declined': 0, 'setup': 0, 'ungrounded': 1, 'unanswered': 1, 'router_default': 0, 'check_degraded': 0, 'tool_errors': 1} }}"
+            - "{{ usage_quality == {'rag': turn_quality} }}"
+
+      - id: counters-add-to-the-days-row-per-route
+        input:
+          config: *config
+          turn_status: error
+          turn_setup:
+          turn_route: rag
+          router_result: {route: rag, decided_by: default}
+          turn_audit: []
+          usage_day:
+            day: "2026-11-29"
+            quality:
+              rag: {turns: 3, error: 1, declined: 0, setup: 0, ungrounded: 0, unanswered: 0, router_default: 0, check_degraded: 0, tool_errors: 0}
+              chat: {turns: 2, error: 0}
+          result: {status: error}
+        expect:
+          assert:
+            - "{{ usage_quality['rag']['turns'] == 4 and usage_quality['rag']['error'] == 2 and usage_quality['rag']['router_default'] == 1 }}"
+            - "{{ usage_quality['chat'] == {'turns': 2, 'error': 0} }}"
+
+      - id: a-setup-answer-and-degraded-checks-are-counted
+        input:
+          config: *config
+          turn_status: ok
+          turn_setup: {role: inference, reason: secret_missing}
+          turn_route: chat
+          router_result: {route: chat, decided_by: fast_path}
+          turn_audit: []
+          usage_day: {}
+          result:
+            status: ok
+            trace: {steps: [{state: retrieving, screening_degraded: true}]}
+        expect:
+          assert:
+            - "{{ turn_quality['setup'] == 1 and turn_quality['check_degraded'] == 1 }}"
+            - "{{ turn_quality['ungrounded'] == 0 and turn_quality['unanswered'] == 0 }}"
+
+      - id: a-turn-with-no-result-still-counts
+        input:
+          config: *config
+          turn_status: error
+          turn_setup:
+          turn_route:
+          router_result: {}
+          turn_audit: []
+          usage_day: {}
+          result:
+        expect:
+          assert:
+            - "{{ usage_quality == {'none': turn_quality} and turn_quality['error'] == 1 }}"
+
+      # An eval-run session (§6.17.6) is not counted: the step is skipped.
+      - id: an-eval-run-turn-is-not-counted
+        input:
+          config: *config
+          meta: {eval_run: true}
+          turn_status: error
+          turn_setup:
+          turn_route: rag
+          router_result: {route: rag, decided_by: default}
+          turn_audit: []
+          usage_day: {quality: {rag: {turns: 1}}}
+          result: {status: error}
+        expect:
+          assert:
+            - "{{ turn_quality == {} and usage_quality == {} }}"

@@ -70,7 +70,7 @@ test_cases:
     expect:
       error:
         error_type: AbortError
-        error_message: "session-store: invalid mode 'purge'. Must be one of: create, get, commit_turn, patch_meta, put_context, list, get_turns, delete, submit_feedback"
+        error_message: "session-store: invalid mode 'purge'. Must be one of: create, get, commit_turn, patch_meta, put_context, list, get_turns, delete, submit_feedback, list_shared"
 
   # ── create ──────────────────────────────────────────────────────────────
   - id: create-writes-a-v1-row
@@ -395,6 +395,8 @@ test_cases:
       - {step_name: list-session-grants, _: [{key: "tool_grant:s1:k8s_scale"}]}
       - {step_name: delete-one-row, _: null}
       - {step_name: delete-tool-audit, _: "{{ None if namespace == 'agent.skeleton.tool-audit' else 1 / 0 }}"}
+      - {step_name: list-feedback-cases, _: []}
+      - {step_name: delete-one-case, _: "{{ 1 / 0 }}"}
       - {step_name: retire-session-memory, _: "{{ 1 / 0 }}"}
     expect:
       output:
@@ -413,6 +415,7 @@ test_cases:
       - {step_name: list-session-grants, _: []}
       - {step_name: delete-one-row, _: null}
       - {step_name: delete-tool-audit, _: null}
+      - {step_name: list-feedback-cases, _: []}
       - {step_name: list-live-sessions, _: [{key: "session:s2:meta"}, {key: "session:s3:meta"}]}
       - {step_name: retire-session-memory, _: "{{ {'ok': True, 'data': {'retired': live_session_ids}} }}"}
     expect:
@@ -447,7 +450,11 @@ test_cases:
       - {step_name: authorize-feedback, _: {ok: true, data: {allow: true, reason: ok}}}
       - step_name: read-feedback-turns
         _: {entries: [{turn: 2, role: user, content: q}, {turn: 2, role: assistant, content: a, used_memory: ["mem:fact:x"]}]}
+      - {step_name: read-old-feedback, _: null}
       - {step_name: write-feedback, _: null}
+      - {step_name: read-feedback-day, _: {}}
+      - {step_name: write-feedback-day, _: null}
+      - {step_name: write-feedback-case, _: "{{ 1 / 0 }}"}
       - {step_name: memory-feedback-down, _: {ok: true, data: {adjusted: ["mem:fact:x"]}}}
       - {step_name: memory-record-up, _: "{{ 1 / 0 }}"}
     expect:
@@ -463,7 +470,11 @@ test_cases:
       - {step_name: authorize-feedback, _: {ok: true, data: {allow: true, reason: ok}}}
       - step_name: read-feedback-turns
         _: {entries: [{turn: 2, role: user, content: q}, {turn: 2, role: assistant, content: a}]}
+      - {step_name: read-old-feedback, _: null}
       - {step_name: write-feedback, _: null}
+      - {step_name: read-feedback-day, _: {}}
+      - {step_name: write-feedback-day, _: null}
+      - {step_name: write-feedback-case, _: "{{ 1 / 0 }}"}
       - {step_name: memory-record-up, _: {ok: true, data: {started: true}}}
       - {step_name: memory-feedback-down, _: "{{ 1 / 0 }}"}
     expect:
@@ -478,7 +489,9 @@ test_cases:
       - {step_name: authorize-feedback, _: {ok: true, data: {allow: false, reason: guest_no_feedback}}}
       - step_name: read-feedback-turns
         _: {entries: [{turn: 2, role: assistant, content: a}]}
+      - {step_name: read-old-feedback, _: null}
       - {step_name: write-feedback, _: "{{ 1 / 0 }}"}
+      - {step_name: write-feedback-day, _: "{{ 1 / 0 }}"}
     expect:
       assert:
         - "{{ ok == False and error['code'] == 'forbidden' }}"
@@ -491,7 +504,11 @@ test_cases:
       - {step_name: authorize-feedback, _: "{{ 1 / 0 }}"}
       - step_name: read-feedback-turns
         _: {entries: [{turn: 2, role: assistant, content: a, used_memory: ["mem:fact:x"]}]}
+      - {step_name: read-old-feedback, _: null}
       - {step_name: write-feedback, _: null}
+      - {step_name: read-feedback-day, _: {}}
+      - {step_name: write-feedback-day, _: null}
+      - {step_name: write-feedback-case, _: "{{ 1 / 0 }}"}
       - {step_name: memory-feedback-down, _: "{{ 1 / 0 }}"}
     expect:
       assert:
@@ -505,8 +522,118 @@ test_cases:
       - {step_name: authorize-feedback, _: {ok: true, data: {allow: true, reason: ok}}}
       - step_name: read-feedback-turns
         _: {entries: [{turn: 2, role: assistant, content: a}]}
+      - {step_name: read-old-feedback, _: null}
       - {step_name: write-feedback, _: "{{ 1 / 0 }}"}
+      - {step_name: write-feedback-day, _: "{{ 1 / 0 }}"}
     expect:
       assert:
         - "{{ ok == False and error['code'] == 'not_found' }}"
 
+  # ── phase 4a (§6.17.6): feedback counters and the shared case pool ──────
+  # write-feedback-day / write-feedback-case / delete-one-case are stats writes with
+  # on_error catch: a failing mock cannot fail a case here. Their values are pinned by
+  # session-store.unit.test.yaml (plan-feedback, plan-feedback-day); these cases pin
+  # the envelope and that nothing breaks around them.
+  - id: a-shared-thumbs-down-copies-the-case-to-the-pool
+    input: {mode: submit_feedback, agent_id: skeleton, session_id: s1, turn: 2, rating: down, comment: "wrong version", share: true}
+    mocks:
+      - step_name: read-meta
+        _: *meta_v1
+      - {step_name: authorize-feedback, _: {ok: true, data: {allow: true, reason: ok}}}
+      - step_name: read-feedback-turns
+        _: {entries: [{turn: 2, role: user, content: q}, {turn: 2, role: assistant, content: a, route: rag, sources: [{title: "Doc A", url: "http://x"}]}]}
+      - {step_name: read-old-feedback, _: null}
+      - {step_name: write-feedback, _: null}
+      - {step_name: read-feedback-day, _: {up: 2, down: 1, shared: 0}}
+      - {step_name: write-feedback-day, _: null}
+      - {step_name: write-feedback-case, _: null}
+    expect:
+      assert:
+        - "{{ ok == True and data['shared'] == True and data['feedback']['shared'] == True }}"
+
+  - id: share-is-ignored-on-a-thumbs-up
+    input: {mode: submit_feedback, agent_id: skeleton, session_id: s1, turn: 2, rating: up, share: true}
+    mocks:
+      - step_name: read-meta
+        _: *meta_v1
+      - {step_name: authorize-feedback, _: {ok: true, data: {allow: true, reason: ok}}}
+      - step_name: read-feedback-turns
+        _: {entries: [{turn: 2, role: user, content: q}, {turn: 2, role: assistant, content: a}]}
+      - {step_name: read-old-feedback, _: null}
+      - {step_name: write-feedback, _: null}
+      - {step_name: read-feedback-day, _: {}}
+      - {step_name: write-feedback-day, _: null}
+      - {step_name: write-feedback-case, _: "{{ 1 / 0 }}"}
+      - {step_name: memory-record-up, _: {ok: true, data: {started: true}}}
+    expect:
+      assert:
+        - "{{ ok == True and data['shared'] == False }}"
+
+  - id: a-re-rating-moves-the-daily-counter
+    input: {mode: submit_feedback, agent_id: skeleton, session_id: s1, turn: 2, rating: down}
+    mocks:
+      - step_name: read-meta
+        _: *meta_v1
+      - {step_name: authorize-feedback, _: {ok: true, data: {allow: true, reason: ok}}}
+      - step_name: read-feedback-turns
+        _: {entries: [{turn: 2, role: user, content: q}, {turn: 2, role: assistant, content: a}]}
+      - {step_name: read-old-feedback, _: {rating: up, source: explicit}}
+      - {step_name: write-feedback, _: null}
+      - {step_name: read-feedback-day, _: {up: 1, down: 0}}
+      - {step_name: write-feedback-day, _: null}
+      - {step_name: write-feedback-case, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == True }}"
+
+  - id: the-same-rating-again-does-not-count-twice
+    input: {mode: submit_feedback, agent_id: skeleton, session_id: s1, turn: 2, rating: up}
+    mocks:
+      - step_name: read-meta
+        _: *meta_v1
+      - {step_name: authorize-feedback, _: {ok: true, data: {allow: true, reason: ok}}}
+      - step_name: read-feedback-turns
+        _: {entries: [{turn: 2, role: user, content: q}, {turn: 2, role: assistant, content: a}]}
+      - {step_name: read-old-feedback, _: {rating: up, source: explicit}}
+      - {step_name: write-feedback, _: null}
+      - {step_name: read-feedback-day, _: "{{ 1 / 0 }}"}
+      - {step_name: write-feedback-day, _: "{{ 1 / 0 }}"}
+      - {step_name: memory-record-up, _: {ok: true, data: {started: true}}}
+    expect:
+      assert:
+        - "{{ ok == True }}"
+
+  - id: delete-removes-the-sessions-shared-cases
+    input: {mode: delete, agent_id: skeleton, session_id: s1}
+    mocks:
+      - {step_name: read-meta, _: {schema_version: 1, session_id: s1, status: active}}
+      - {step_name: list-session-rows, _: [{key: "session:s1:meta"}]}
+      - {step_name: list-session-grants, _: []}
+      - {step_name: delete-one-row, _: null}
+      - {step_name: delete-tool-audit, _: null}
+      - {step_name: list-feedback-cases, _: [{key: "case:u:s1:2"}]}
+      - {step_name: delete-one-case, _: null}
+    expect:
+      assert:
+        - "{{ ok == True }}"
+
+  - id: an-admin-lists-the-shared-cases-newest-first
+    input: {mode: list_shared, agent_id: skeleton, limit: 5}
+    mocks:
+      - {step_name: read-meta, _: "{{ 1 / 0 }}"}
+      - {step_name: identify-shared-caller, _: {ok: true, data: {role: admin}}}
+      - {step_name: list-shared-keys, _: [{key: "case:u2:s9:1"}, {key: "case:u1:s1:2"}]}
+      - {step_name: read-shared-case, _: "{{ {'question': 'q-' + shared_key} }}"}
+    expect:
+      assert:
+        - "{{ ok == True and [c['key'] for c in data['cases']] == ['case:u2:s9:1', 'case:u1:s1:2'] }}"
+        - "{{ data['cases'][0]['question'] == 'q-case:u2:s9:1' }}"
+
+  - id: a-non-admin-cannot-list-shared-cases
+    input: {mode: list_shared, agent_id: skeleton}
+    mocks:
+      - {step_name: identify-shared-caller, _: {ok: true, data: {role: user}}}
+      - {step_name: list-shared-keys, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'forbidden' }}"

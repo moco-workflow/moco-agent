@@ -1,0 +1,102 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# EVAL-RUN-ALL — the nightly eval over every agent that asks for it (design §6.17.6)
+# ================================================================================
+#
+#   in    -       out  {ok, data: {agents: [{agent_id, ok, run_id, summary,
+#                                            regressions, error}], skipped: [agent_id]}, error}
+#
+# Started by its schedule (agent-harness.eval, installed PAUSED by agent-schedules) or
+# by an admin. Lists the deployed agents, resolves each config sequentially (F52),
+# and runs eval-run for every agent with `evolution.eval.enabled: true`, with that
+# config -- the schedule's creator, the deploying admin, is the admin eval-store
+# requires. One agent failing is reported, not raised.
+# ================================================================================
+
+header:
+  schema_version: 2.0.0
+  workflow_name: eval-run-all
+
+context:
+  agent_ids: []
+  resolved: {}
+  targets: []
+  results: []
+  ok: true
+  error:
+
+input: {}
+
+output:
+  ok: "{{ ok }}"
+  data:
+    agents: "{{ results }}"
+    skipped: "{{ [a for a in agent_ids if a not in targets] }}"
+  error: "{{ error }}"
+
+main:
+  tasks:
+    - task_name: list-agents
+      workflow:
+        ref: agent-harness-foundation/agent-registry
+        mode: inline
+        input: {mode: list}
+      output:
+        set:
+          - agent_ids: "{{ sorted(str(a.get('agent_id')) for a in ((((_ or {}).get('data') or {}).get('agents')) or []) if a.get('agent_id')) }}"
+      on_error:
+        catch: true
+        do:
+          set:
+            - ok: false
+            - error: "{{ {'code': 'agent_list_failed', 'message': str(_.get('error_message'))[:300], 'retryable': True} }}"
+
+    - task_name: resolve-agent-configs
+      skip_if: "{{ not agent_ids }}"
+      loop:
+        in: "{{ agent_ids }}"
+        foreach: eval_aid
+        execute_mode: sequential
+        do:
+          task_name: resolve-agent-config
+          workflow:
+            ref: agent-harness-foundation/agent-config
+            mode: inline
+            input: {mode: resolve, agent_id: "{{ eval_aid }}"}
+          on_error:
+            catch: true
+      output:
+        set:
+          - resolved: >-
+              {{ {a: (r.get('data') or {}) for a, r in zip(agent_ids, _ or [])
+                  if isinstance(r, dict) and r.get('ok') and ((r.get('data') or {}).get('config'))} }}
+          - targets: >-
+              {{ [a for a in agent_ids if a in resolved
+                  and ((((resolved[a].get('config') or {}).get('evolution') or {}).get('eval') or {}).get('enabled') is True)] }}
+
+    - task_name: eval-each-agent
+      skip_if: "{{ not targets }}"
+      loop:
+        in: "{{ targets }}"
+        foreach: eval_target
+        execute_mode: sequential
+        do:
+          task_name: eval-agent
+          workflow:
+            ref: eval-run
+            mode: inline
+            input:
+              agent_id: "{{ eval_target }}"
+              config: "{{ resolved[eval_target]['config'] }}"
+              resolved_refs: "{{ resolved[eval_target].get('resolved_refs') or {} }}"
+          on_error:
+            catch: true
+      output:
+        set:
+          - results: >-
+              {{ [{'agent_id': a, 'ok': isinstance(r, dict) and r.get('ok') == True,
+                   'run_id': ((r.get('data') or {}).get('run_id')) if isinstance(r, dict) else None,
+                   'summary': ((r.get('data') or {}).get('summary')) if isinstance(r, dict) else None,
+                   'regressions': ((r.get('data') or {}).get('regressions') or []) if isinstance(r, dict) else [],
+                   'error': (r.get('error') if isinstance(r, dict) else {'code': 'eval_failed', 'message': str(r)[:300]})}
+                  for a, r in zip(targets, _ or [])] }}

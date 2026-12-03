@@ -46,7 +46,7 @@ Owns no storage.
 
 1. **Router result schema** (§6.7.2), `decided_by: fast_path | only_profile | system_one | llm |
    default | <custom>`.
-2. **`profile-availability`**: evaluate `requires` (`sources`, `tools`, `worker: agent`,
+2. **`profile-availability`**: evaluate `requires` (`sources`, `tools`, `worker: claude_agent`,
    `not_guest`, `config: <path>`) against the catalog, the tool-policy result (phase 2), worker
    config, user and config.
 3. **Fast paths** (no model): empty message → default; `action` payload → `pending_reply`; a

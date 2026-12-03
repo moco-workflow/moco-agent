@@ -183,6 +183,27 @@ test_cases:
       assert:
         - "{{ data['item']['negative_feedback'] == 2 }}"
 
+  # F71: implicit feedback has strength 0.5 and must count half, not round up to 1.
+  - id: implicit-negative-feedback-counts-half
+    input: {mode: feedback, agent_id: ops, scope: user, key: "mem:lesson:retry-timeout", delta: 0.5}
+    mocks:
+      - {step_name: authorize-write, _: *allow}
+      - {step_name: read-current, _: *lesson}
+      - {step_name: write-item, _: null}
+    expect:
+      assert:
+        - "{{ data['item']['negative_feedback'] == 0.5 }}"
+
+  - id: a-non-positive-delta-is-invalid-input
+    input: {mode: feedback, agent_id: ops, scope: user, key: "mem:lesson:retry-timeout", delta: 0}
+    mocks:
+      - {step_name: authorize-write, _: *allow}
+      - {step_name: read-current, _: *lesson}
+      - {step_name: write-item, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'invalid_input' }}"
+
   - id: get-an-unknown-key-is-not-found
     input: {mode: get, agent_id: ops, scope: user, key: "mem:fact:nope"}
     mocks:

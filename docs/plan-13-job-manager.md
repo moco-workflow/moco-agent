@@ -97,6 +97,7 @@ Phase 3 per §19, together with async tools and the builder (F9 resolved).
 - No push channel (P4): polling `get_session` is the only guaranteed delivery path (F12).
 - Detached children under `moco run <file>` fall back to inline (P7): unit tests mock
   `job-entity` by `task_name`, and real async behaviour is tested on the dev stage.
+- **Phase 4 (plan-19):** `evolve.build` runs as an async tool through `tool-job`; `limits.max_async_jobs` (1) bounds how many builds an evolver runs at once.
 
 ## 9. Done when
 

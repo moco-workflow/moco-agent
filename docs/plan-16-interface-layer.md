@@ -157,6 +157,7 @@ live entity (`stop_reason: retire_requested`) with its rows gone.
   the compatibility layer (step 8) lives only as long as `moco-apps/moco-agent-ui` is deployed.
   `move_source` still answers `not_available`, so the new UI offers no move.
 - §20 Q13 (agents as MCP tools via moco-server) would sit beside `agent-cli`; out of scope here.
+- **Phase 4 (plan-19):** an `admin.evolution` area and a UI Evolution page (Health, Proposals, Capabilities, Requests, changelog); the 👎 comment box with "share to improve" consent (F73).
 
 ## 9. Done when
 

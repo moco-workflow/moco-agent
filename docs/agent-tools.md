@@ -116,7 +116,7 @@ A tool's effective permission is the strictest of these layers, and `deny` alway
 | --- | --- | --- |
 | Activity type's minimum side effects | `tool-registry` (`activity_min_side_effects`) | an activity tool is never below it: `validate` refuses less, and reads raise an older row to it (auto becomes approve for write/external) |
 | Manifest `policy.permission` | the tool's author | the baseline |
-| `tools.overrides.<name>` | admin, in the agent config | can tighten. It can relax only as far as the manifest's own default, and a write/external tool can never become auto |
+| `tools.overrides.<name>` | admin, in the agent config | can tighten. It can relax only as far as the manifest's own default, and a write/external tool can never become auto, unless its manifest sets `policy.allow_agent_auto: true` (phase 4: the `moco-evolve` build/publish/release/register tools, design §6.17.1) |
 | Per-user preference (`tool_pref:<name>`) | each user, in UI **Tools → Preferences** | tighten anything to approve or deny. Loosening to auto works only for a read-only tool whose manifest asks for approval and sets `allow_session_grant: true`, and that has no agent override |
 | Session grant (`tool_grant:<sid>:<name>`) | the user, via "Approve for this session" | only if `allow_session_grant: true` |
 | Guest rule | built in | guests get only tools with no side effects |
@@ -129,6 +129,10 @@ Other controls:
 - **Turning tools off:** `tool-registry disable` for one tool, or disable (or delete, which also
   removes its tools) a whole provider in the UI. When an MCP server changes a tool's description or schema, that tool is disabled until an
   admin accepts the change. The `tool-provider-sync` schedule checks hourly.
+- **Self-evolution (phase 4, planned, design §6.17):** the `moco-evolve` toolset lets an agent
+  build, test, publish, release and register workflows, running as the caller under the
+  platform's deploy privileges. Enabling it delegates the admin's deploy right; its write tools
+  start on approve, and an admin may set them to auto.
 - **Monitoring:** `tool-stats-rollup` (§6.9.11) rolls up calls, errors, latency and approvals,
   shown on UI **Activity → Usage**. There is no automatic circuit breaker: an admin disables a
   tool that keeps failing.

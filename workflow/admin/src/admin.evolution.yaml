@@ -1,0 +1,255 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# ADMIN.EVOLUTION — agent-admin's self-evolution area (design §6.17.6, plan-19 4a)
+# ================================================================================
+#   op                    in                          data out
+#   quality_report        days? (1-14, default 7)     {days, by_day: [{day, users, turns, quality,
+#                                                      feedback}], totals: {quality, feedback}}
+#   list_eval_cases       -                           {cases}  (disabled ones too)
+#   set_eval_case         id, to: active|disabled     {case}
+#   list_eval_runs        limit?                      {runs}   (newest first)
+#   run_eval              case_ids?                   {started, workflow_id}
+#   list_shared_feedback  limit?                      {cases}  (consented 👎 exchanges)
+#   feedback_to_case      key, kind?, keywords?, id?  {case, created}
+#
+# ADMIN ONLY, every op: the caller's role is checked here (access identify on the
+# resolved config), and the owners check again (eval-store, session-store list_shared).
+#
+# quality_report sums the GLOBAL control rows the session writes (§6.17.6):
+# `usage_day:<day>:<uid>` (its `quality` counters, per route) and session-store's
+# `feedback_day:<day>:<uid>`, both in `agent.<id>.usage`. Counters only -- like the
+# janitor's cost rollup, it never reads a user's namespace.
+#
+# run_eval starts eval-run DETACHED (one turn per case takes minutes, past the
+# synchronous ~110 s): the result appears in list_eval_runs.
+# ================================================================================
+header:
+  schema_version: 2.0.0
+  workflow_name: admin.evolution
+
+context:
+  valid_ops: ["quality_report", "list_eval_cases", "set_eval_case", "list_eval_runs", "run_eval",
+              "list_shared_feedback", "feedback_to_case"]
+  max_days: 14
+  max_rows: 400
+  quality_keys: ["turns", "error", "declined", "setup", "ungrounded", "unanswered", "router_default", "check_degraded", "tool_errors"]
+  feedback_keys: ["up", "down", "implicit_down", "shared"]
+  cfg: {}
+  role:
+  proceed: false
+  ok: false
+  data:
+  error:
+  usage_keys: []
+  usage_rows: []
+  fb_keys: []
+  fb_rows: []
+  shared_case:
+  eval_case:
+  started:
+
+input:
+  op:
+  agent_id:
+  days: 7
+  limit: 20
+  id:
+  to:
+  case_ids: []
+  key:
+  kind:
+  keywords: []
+
+output:
+  ok: "{{ ok }}"
+  data: "{{ data }}"
+  error: "{{ error }}"
+
+main:
+  tasks:
+    - task_name: reject-unknown-op
+      raise:
+        if: "{{ op not in valid_ops }}"
+        type: error
+        error_type: AbortError
+        message: "admin.evolution: invalid op '{{ op }}'"
+
+    - task_name: resolve-config
+      workflow:
+        ref: agent-harness-foundation/agent-config
+        mode: inline
+        input: {mode: resolve, agent_id: "{{ agent_id }}"}
+      output:
+        set:
+          - cfg: "{{ (((_ or {}).get('data') or {}).get('config')) or {} }}"
+      on_error:
+        catch: true
+
+    - task_name: identify-caller
+      workflow:
+        ref: agent-harness-foundation/access
+        mode: inline
+        input: {mode: identify, agent_id: "{{ agent_id }}", definition_access: "{{ cfg.get('access') or {} }}"}
+      output:
+        set:
+          - role: "{{ ((_ or {}).get('data') or {}).get('role') }}"
+      on_error:
+        catch: true
+
+    - task_name: check-admin
+      set:
+        - proceed: "{{ role == 'admin' }}"
+        - error: "{{ None if role == 'admin' else {'code': 'forbidden', 'message': 'self-evolution is for admins', 'retryable': False} }}"
+        - usage_ns: "{{ 'agent.' + str(agent_id) + '.usage' }}"
+        - n_days: "{{ max(1, min(int(days or 7), max_days)) }}"
+        - since: "{{ (now().date() - dt.timedelta(days=n_days - 1)).isoformat() }}"
+
+    # ── quality_report ────────────────────────────────────────────────────
+    # Keys sort by day (`usage_day:<yyyy-mm-dd>:<uid>`): newest first, then cut at `since`.
+    - task_name: list-usage-keys
+      skip_if: "{{ not proceed or op != 'quality_report' }}"
+      activity:
+        type: builtin.state.list_states
+        input: {in_global_ns: true, namespace: "{{ usage_ns }}", key_pattern: "usage_day:*", order_by: key, order_direction: desc, limit: "{{ max_rows }}"}
+      output:
+        set:
+          - usage_keys: "{{ [r['key'] for r in (_ or []) if isinstance(r, dict) and str(r.get('key') or '').split(':')[1:2] >= [since]] }}"
+
+    - task_name: read-usage-rows
+      skip_if: "{{ not proceed or op != 'quality_report' or not usage_keys }}"
+      loop:
+        in: "{{ usage_keys }}"
+        foreach: usage_key
+        do:
+          task_name: read-usage-row
+          activity:
+            type: builtin.state.get_state
+            input: {in_global_ns: true, namespace: "{{ usage_ns }}", key: "{{ usage_key }}"}
+      output:
+        set:
+          - usage_rows: "{{ [v for v in (_ or []) if isinstance(v, dict)] }}"
+
+    - task_name: list-feedback-keys
+      skip_if: "{{ not proceed or op != 'quality_report' }}"
+      activity:
+        type: builtin.state.list_states
+        input: {in_global_ns: true, namespace: "{{ usage_ns }}", key_pattern: "feedback_day:*", order_by: key, order_direction: desc, limit: "{{ max_rows }}"}
+      output:
+        set:
+          - fb_keys: "{{ [r['key'] for r in (_ or []) if isinstance(r, dict) and str(r.get('key') or '').split(':')[1:2] >= [since]] }}"
+
+    - task_name: read-feedback-rows
+      skip_if: "{{ not proceed or op != 'quality_report' or not fb_keys }}"
+      loop:
+        in: "{{ fb_keys }}"
+        foreach: fb_key
+        do:
+          task_name: read-feedback-row
+          activity:
+            type: builtin.state.get_state
+            input: {in_global_ns: true, namespace: "{{ usage_ns }}", key: "{{ fb_key }}"}
+      output:
+        set:
+          - fb_rows: "{{ [v for v in (_ or []) if isinstance(v, dict)] }}"
+
+    - task_name: sum-quality
+      skip_if: "{{ not proceed or op != 'quality_report' }}"
+      set:
+        - _days: "{{ sorted(set([str(r.get('day')) for r in usage_rows + fb_rows if r.get('day')])) }}"
+        # route -> counter -> sum, over the given usage rows.
+        - by_day: >-
+            {{ [{'day': d,
+                 'users': len(set(str(r.get('user_id')) for r in usage_rows if r.get('day') == d)),
+                 'turns': sum(int(r.get('turns') or 0) for r in usage_rows if r.get('day') == d),
+                 'quality': {rt: {k: sum(int((((r.get('quality') or {}).get(rt)) or {}).get(k) or 0)
+                                         for r in usage_rows if r.get('day') == d) for k in quality_keys}
+                             for rt in sorted(set(rt for r in usage_rows if r.get('day') == d for rt in (r.get('quality') or {})))},
+                 'feedback': {k: sum(int(r.get(k) or 0) for r in fb_rows if r.get('day') == d) for k in feedback_keys}}
+                for d in _days] }}
+        - ok: true
+        - data: >-
+            {{ {'days': n_days, 'since': since, 'by_day': by_day,
+                'totals': {'quality': {rt: {k: sum(int(((b['quality'].get(rt)) or {}).get(k) or 0) for b in by_day) for k in quality_keys}
+                                       for rt in sorted(set(rt for b in by_day for rt in b['quality']))},
+                           'feedback': {k: sum(b['feedback'][k] for b in by_day) for k in feedback_keys}}} }}
+
+    # ── eval cases and runs (eval-store) ─────────────────────────────────
+    - task_name: call-eval-store
+      skip_if: "{{ not proceed or op not in ['list_eval_cases', 'set_eval_case', 'list_eval_runs'] }}"
+      workflow:
+        ref: agent-harness-evolve/eval-store
+        mode: inline
+        input:
+          mode: "{{ {'list_eval_cases': 'list_cases', 'set_eval_case': 'set_case_status', 'list_eval_runs': 'list_runs'}[op] }}"
+          agent_id: "{{ agent_id }}"
+          config: "{{ cfg }}"
+          include_disabled: true
+          id: "{{ id }}"
+          to: "{{ to }}"
+          limit: "{{ limit }}"
+      output:
+        set:
+          - ok: "{{ bool((_ or {}).get('ok')) }}"
+          - data: "{{ (_ or {}).get('data') }}"
+          - error: "{{ (_ or {}).get('error') }}"
+
+    - task_name: start-eval-run
+      skip_if: "{{ not proceed or op != 'run_eval' }}"
+      workflow:
+        ref: agent-harness-evolve/eval-run
+        mode: detached
+        input: {agent_id: "{{ agent_id }}", case_ids: "{{ case_ids or [] }}"}
+      output:
+        set:
+          - started: "{{ _ }}"
+      on_error:
+        catch: true
+        do:
+          set:
+            - started: false
+
+    - task_name: shape-run-eval
+      skip_if: "{{ not proceed or op != 'run_eval' }}"
+      set:
+        - ok: "{{ started is not False }}"
+        - data: "{{ {'started': True, 'workflow_id': (started or {}).get('workflow_id') if isinstance(started, dict) else None} if started is not False else None }}"
+        - error: "{{ None if started is not False else {'code': 'start_failed', 'message': 'eval-run did not start', 'retryable': True} }}"
+
+    # ── shared feedback → eval cases ──────────────────────────────────────
+    - task_name: list-shared
+      skip_if: "{{ not proceed or op not in ['list_shared_feedback', 'feedback_to_case'] }}"
+      workflow:
+        ref: agent-harness-session/session-store
+        mode: inline
+        input: {mode: list_shared, agent_id: "{{ agent_id }}", config: "{{ cfg }}", limit: "{{ 100 if op == 'feedback_to_case' else limit }}"}
+      output:
+        set:
+          - ok: "{{ bool((_ or {}).get('ok')) }}"
+          - data: "{{ (_ or {}).get('data') }}"
+          - error: "{{ (_ or {}).get('error') }}"
+          - shared_case: "{{ next((c for c in (((_ or {}).get('data') or {}).get('cases') or []) if c.get('key') == key), None) if op == 'feedback_to_case' else None }}"
+
+    - task_name: plan-feedback-case
+      skip_if: "{{ not proceed or op != 'feedback_to_case' or not ok }}"
+      set:
+        - ok: "{{ shared_case is not None }}"
+        - error: "{{ None if shared_case is not None else {'code': 'not_found', 'message': 'no shared feedback ' + str(key), 'retryable': False} }}"
+        - data:
+        - eval_case: >-
+            {{ {'id': str(id).strip() if id else ('fb-' + re.sub(r'[^a-z0-9]+', '-', str(key).lower()).strip('-'))[:60],
+                'kind': kind or 'answer', 'q': shared_case.get('question'),
+                'keywords': list(keywords or []), 'origin': 'feedback',
+                'why': ('feedback: ' + str(shared_case.get('comment') or '(no comment)'))[:500]}
+               if shared_case is not None else None }}
+
+    - task_name: save-feedback-case
+      skip_if: "{{ not proceed or op != 'feedback_to_case' or not ok }}"
+      workflow:
+        ref: agent-harness-evolve/eval-store
+        mode: inline
+        input: {mode: save_case, agent_id: "{{ agent_id }}", config: "{{ cfg }}", case: "{{ eval_case }}"}
+      output:
+        set:
+          - ok: "{{ bool((_ or {}).get('ok')) }}"
+          - data: "{{ (_ or {}).get('data') }}"
+          - error: "{{ (_ or {}).get('error') }}"
