@@ -19,6 +19,10 @@
 # guard stops a tool workflow from re-entering the agent. Harness packages are refused
 # as targets: their entry points are not tools.
 #
+# The target also gets `caller_agent_id`: the calling agent's id, set by the harness and
+# overriding any argument of that name, so a tool workflow can record which agent called it
+# (evolve.publish writes it as the package's manifest.origin.agent_id).
+#
 # Failures RAISE (no on_error): tool-executor catches them on its calling task and
 # classifies them for its retry rule, as with tool-dispatch.
 # ================================================================================
@@ -33,6 +37,7 @@ context:
 
 input:
   args: {}
+  agent_id:
   binding: {}
   config: {}
   user_id:
@@ -59,7 +64,7 @@ main:
       workflow:
         ref: "{{ target }}"
         mode: sync
-        input: "{{ args or {} }}"
+        input: "{{ dict(args or {}, caller_agent_id=agent_id) if agent_id else (args or {}) }}"
         options:
           retry_policy: {timeout_sec: "{{ run_timeout }}", max_attempts: 1}
       output:

@@ -1,0 +1,51 @@
+test_type: integration-test
+
+# evolve.release: input checks before any platform call; deploy resolves the latest version;
+# undeploy goes straight to sys.deploy.package.release (rollback); list joins versions and
+# deployments. Platform calls mocked by task name.
+
+wfspec:
+  name: evolve.release
+
+test_data:
+  existing: &existing {name: weather, namespace_id: team}
+
+test_cases:
+  - id: add-targets-needs-a-deployment-and-targets
+    input: {operation: add_targets, package: weather, deployment_id: d1}
+    mocks:
+      - {step_name: read-wfspec, _: "{{ 1 / 0 }}"}
+    expect:
+      error: {error_type: AbortError}
+
+  - id: deploy-releases-the-latest-version
+    input: {operation: deploy, package: weather, stage_id: dev, target_user_ids: ["*"]}
+    mocks:
+      - {step_name: read-wfspec, _: *existing}
+      - {step_name: read-latest, _: {package_id: "weather:0.1.5", version_major: 0, version_minor: 1, version_patch: 5}}
+      - {step_name: read-version, _: "{{ 1 / 0 }}"}
+      - {step_name: release, _: "{{ {'id': 'dep-1'} if pkg_row['id'] == 'weather:0.1.5' else 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ result == {'id': 'dep-1'} }}"
+
+  - id: undeploy-is-the-rollback
+    input: {operation: undeploy, package: weather, deployment_id: dep-1}
+    mocks:
+      - {step_name: read-wfspec, _: *existing}
+      - {step_name: read-latest, _: "{{ 1 / 0 }}"}
+      - {step_name: release, _: {id: dep-1, is_active: false}}
+    expect:
+      assert:
+        - "{{ result['is_active'] == False }}"
+
+  - id: list-joins-versions-and-deployments
+    input: {operation: list, package: weather}
+    mocks:
+      - {step_name: read-wfspec, _: *existing}
+      - {step_name: list-versions, _: [{package_id: "weather:0.1.4", version_major: 0, version_minor: 1, version_patch: 4}, {package_id: "weather:0.1.5", version_major: 0, version_minor: 1, version_patch: 5}]}
+      - {step_name: list-version-deployments, _: "{{ [{'id': 'dep-' + ver['package_id'][-1], 'stage_id': 'dev'}] }}"}
+      - {step_name: release, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ [(d['id'], d['version']) for d in deployments] == [('dep-4', '0.1.4'), ('dep-5', '0.1.5')] }}"

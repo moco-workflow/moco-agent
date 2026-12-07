@@ -1,13 +1,15 @@
 import { useState, useRef, useCallback } from 'react';
-import type { FormEvent, KeyboardEvent } from 'react';
+import type { FormEvent, KeyboardEvent, ReactNode } from 'react';
 import { Send } from 'lucide-react';
 
 interface InputBarProps {
   onSend: (text: string) => void;
   disabled: boolean;
+  /** Controls left of the textarea (the yolo toggle). */
+  leading?: ReactNode;
 }
 
-export function InputBar({ onSend, disabled }: InputBarProps) {
+export function InputBar({ onSend, disabled, leading }: InputBarProps) {
   const [value, setValue] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
@@ -39,6 +41,7 @@ export function InputBar({ onSend, disabled }: InputBarProps) {
   return (
     <form onSubmit={handleSubmit} className="border-t border-gray-800 p-4">
       <div className="flex items-end gap-2 max-w-3xl mx-auto">
+        {leading}
         <textarea
           ref={textareaRef}
           value={value}

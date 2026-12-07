@@ -19,6 +19,10 @@
 #   read_artifact     tool-executor   none           auto        (pinned when the turn has an artifact)
 #   ask_user          loop            none           auto        (the loop suspends; the reply is the result)
 #   current_time      builtin.now     none           auto
+#   moco_search       platform        none           auto        (toolset moco-platform, §6.9.13)
+#   moco_describe     platform        none           auto
+#   moco_run_activity platform        per target     per target  (tool-platform resolve)
+#   moco_run_workflow platform        per target     per target
 #
 # Only `tool-registry` reads this file (members, list), so built-ins resolve like
 # any toolset an agent opts into: `toolsets: [harness-builtin]`. They are never
@@ -42,8 +46,8 @@ context:
     limits: {per_turn: 4, per_session: 50}
     enabled_for: {users: ["*"], denied_users: []}
 
-  # #literal: approval_template holds a {{ }} template for tool-executor to render.
-  tools#literal:
+  # |literal: approval_template holds a {{ }} template for tool-executor to render.
+  tools|literal:
     - name: knowledge_search
       title: Search knowledge
       description: >-
@@ -199,7 +203,135 @@ context:
       toolsets: [harness-builtin]
       deprecated_by: null
 
+    # ── moco-platform (§6.9.13): the whole platform behind four tools. tool-platform owns
+    # the catalogs; the run tools' permission is decided per call from the TARGET's side
+    # effects (tool-executor), so their manifests say read/auto and never allow a session
+    # grant (one grant would cover every target).
+    - name: moco_search
+      title: Search moco capabilities
+      description: >-
+        Search the moco activities and the shared workflows this agent may use, by what they
+        do. Returns names, a short description, side effects and whether a call needs the
+        user's approval, plus `outside_tier`: activities that exist but are not enabled for
+        this agent (never call those; tell the user an admin can enable them). Next, call
+        moco_describe for a result's input schema, then moco_run_activity or
+        moco_run_workflow. Answer only from what these tools return.
+      parameters:
+        type: object
+        properties:
+          query: {type: string, description: "What you need, in a few words (e.g. 'read s3 object', 'create github issue')."}
+          kind: {type: string, enum: [activity, workflow, any], description: "Limit to activities or shared workflows."}
+          limit: {type: integer, description: "Results to return (1-25, default 10)."}
+        required: [query]
+      binding: {builtin: {module: platform, mode: search}}
+      policy: *read_policy
+      schema_version: 1
+      version: 1
+      scope: shared
+      origin: builtin
+      status: enabled
+      examples: [{args: {query: "list objects in an s3 bucket"}, note: "find an activity"}]
+      result: {schema: null, shape: null, max_chars: 6000, sources: null}
+      credential: {mode: none, secret_key: null, connect_hint: null}
+      execution: {timeout_sec: 30, mode: sync, retry: {max_attempts: 1}}
+      tags: [builtin, platform, search, capability, activity, workflow]
+      toolsets: [moco-platform]
+      deprecated_by: null
+
+    - name: moco_describe
+      title: Describe a moco capability
+      description: >-
+        The full input schema of one moco activity (by type, e.g. s3.get_object) or shared
+        workflow (<package>/<workflow_name>) found with moco_search.
+      parameters:
+        type: object
+        properties:
+          name: {type: string, description: "An activity type or <package>/<workflow_name> from moco_search."}
+        required: [name]
+      binding: {builtin: {module: platform, mode: describe}}
+      policy: *read_policy
+      schema_version: 1
+      version: 1
+      scope: shared
+      origin: builtin
+      status: enabled
+      examples: [{args: {name: "s3.get_object"}, note: "an activity's input schema"}]
+      result: {schema: null, shape: null, max_chars: 12000, sources: null}
+      credential: {mode: none, secret_key: null, connect_hint: null}
+      execution: {timeout_sec: 30, mode: sync, retry: {max_attempts: 1}}
+      tags: [builtin, platform, describe, schema, input]
+      toolsets: [moco-platform]
+      deprecated_by: null
+
+    - name: moco_run_activity
+      title: Run a moco activity
+      description: >-
+        Run one moco activity with the given input, as the user. Get the input schema from
+        moco_describe first. Activities with write or external side effects ask the user for
+        approval.
+      parameters:
+        type: object
+        properties:
+          activity_type: {type: string, description: "The activity type, e.g. s3.list_objects."}
+          input: {type: object, description: "The activity input, as moco_describe shows it."}
+        required: [activity_type, input]
+      binding: {builtin: {module: platform, mode: run_activity}}
+      policy: &platform_run_policy
+        side_effects: read
+        permission: auto
+        idempotent: false
+        allow_session_grant: false
+        approval_template: null
+        limits: {per_turn: 6, per_session: 60}
+        enabled_for: {users: ["*"], denied_users: [guest]}
+      schema_version: 1
+      version: 1
+      scope: shared
+      origin: builtin
+      status: enabled
+      examples: [{args: {activity_type: "builtin.now", input: {}}, note: "run an activity"}]
+      result: {schema: null, shape: null, max_chars: 8000, sources: null}
+      credential: {mode: none, secret_key: null, connect_hint: null}
+      execution: {timeout_sec: 60, mode: sync, retry: {max_attempts: 1}}
+      tags: [builtin, platform, run, execute, activity]
+      toolsets: [moco-platform]
+      deprecated_by: null
+
+    - name: moco_run_workflow
+      title: Run a shared moco workflow
+      description: >-
+        Run one shared moco workflow (<package>/<workflow_name> from moco_search) with the
+        given input, as the user. Workflows that do not declare read-only side effects ask the
+        user for approval.
+      parameters:
+        type: object
+        properties:
+          workflow: {type: string, description: "<package>/<workflow_name>, as moco_search lists it."}
+          input: {type: object, description: "The workflow input, as moco_describe shows it."}
+        required: [workflow, input]
+      binding: {builtin: {module: platform, mode: run_workflow}}
+      policy: *platform_run_policy
+      schema_version: 1
+      version: 1
+      scope: shared
+      origin: builtin
+      status: enabled
+      examples: []
+      result: {schema: null, shape: null, max_chars: 8000, sources: null}
+      credential: {mode: none, secret_key: null, connect_hint: null}
+      execution: {timeout_sec: 100, mode: sync, retry: {max_attempts: 1}}
+      tags: [builtin, platform, run, execute, workflow]
+      toolsets: [moco-platform]
+      deprecated_by: null
+
   toolsets:
+    - schema_version: 1
+      name: moco-platform
+      scope: shared
+      description: "The moco platform as tools: search, describe and run activities (by the agent's tier) and shared workflows."
+      tools: [moco_search, moco_describe, moco_run_activity, moco_run_workflow]
+      always_offer: [moco_search, moco_describe, moco_run_activity, moco_run_workflow]
+
     - schema_version: 1
       name: harness-builtin
       scope: shared

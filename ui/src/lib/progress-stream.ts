@@ -31,9 +31,9 @@ export interface ProgressStream {
 }
 
 /**
- * Follow a run's debug events (`GET /api/workflow/events/{trace_id}`) and report every
- * `progress` value. Open it BEFORE posting the turn with the same trace_id and
- * debug_mode, or the first stages are missed.
+ * Follow a run's stream events (`GET /api/workflow/events/{trace_id}`) and report every
+ * `progress` value. Open it BEFORE posting the turn with the same trace_id, or the
+ * first stages are missed. Streaming is always on; no debug_mode is needed.
  *
  * fetch, not EventSource: EventSource cannot send the Authorization header. Best effort
  * throughout -- no RabbitMQ, an old server or a dropped connection only means no
@@ -56,13 +56,13 @@ export function openProgressStream(
       markReady();
       return;
     }
-    if (event !== 'debug') return;
+    if (event !== 'stream') return;
     try {
       const parsed = JSON.parse(data) as {
         event_type?: string;
-        event_data?: { var_name?: string; value?: unknown };
+        event_data?: { key?: string; value?: unknown };
       };
-      if (parsed.event_type !== 'data_log' || parsed.event_data?.var_name !== 'progress') return;
+      if (parsed.event_type !== 'debug_data' || parsed.event_data?.key !== 'progress') return;
       const value = parsed.event_data.value;
       if (value && typeof value === 'object' && typeof (value as TurnProgress).stage === 'string') {
         onProgress(value as TurnProgress);

@@ -1,0 +1,25 @@
+test_type: integration-test
+
+# evolve.test: the suite reaches sys.run_test with the package's wfspecs as content (tests
+# files excluded); a malformed suite is refused before running.
+
+wfspec:
+  name: evolve.test
+
+test_cases:
+  - id: the-suite-runs-with-the-wfspecs-as-content
+    input:
+      test_suite: {test_type: unit-test, wfspec: {name: weather}, test_groups: []}
+      files: {src/weather.yaml: "header: {}", tests/weather.test.yaml: "test_type: unit-test"}
+    mocks:
+      - {step_name: run-tests, _: "{{ {'passed': 1} if suite['wfspec']['content'] == ['header: {}'] and suite['test_type'] == 'unit-test' else 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ result == {'passed': 1} }}"
+
+  - id: a-suite-without-a-test-type-is-refused
+    input: {test_suite: {wfspec: {name: weather}}, files: {src/weather.yaml: "header: {}"}}
+    mocks:
+      - {step_name: run-tests, _: "{{ 1 / 0 }}"}
+    expect:
+      error: {error_type: AbortError}

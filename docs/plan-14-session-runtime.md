@@ -188,7 +188,7 @@ into the summary (`summary_upto_turn` 8) and applied in `idle`.
   feedback (session-store submit_feedback), check_input, `kind: wfspec` profiles via run-profile.
 - **Phase 3**: steps 24–25. **Status (2026-10-16):** done. `record_episode` on retire (0.7.0)
   and the progress channel (0.9.0): `progress#` with a `stage` at received, routed, running,
-  answered (session) and searching, thinking, calling (loop); seen live on the debug feed. The
+  answered (session) and searching, thinking, calling (loop); seen live on the event stream. The
   harness UI does not render it yet.
 
 ## 8. Risks & open issues

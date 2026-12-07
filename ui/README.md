@@ -51,7 +51,7 @@ harness enforces the same rules regardless.
 
 **Turn progress** (`src/lib/progress-stream.ts`): per turn the UI mints a trace id, opens
 `GET /api/workflow/events/{trace_id}` (fetch, so it can send the bearer token), waits up to 2 s
-for its `ready` frame, then posts the turn with that `trace_id` and `debug_mode: true`.
+for its `ready` frame, then posts the turn with that `trace_id` (streaming is always on; no `debug_mode`).
 agent-cli logs each `progress` the session relays (routed, running, searching, thinking,
 calling), and the typing indicator shows the latest. Needs RabbitMQ on the server and workers;
 without it the stream is silent and chat works as before.

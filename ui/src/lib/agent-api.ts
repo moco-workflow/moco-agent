@@ -109,9 +109,20 @@ async function admin<T>(
 // ── Chat ──────────────────────────────────────────────────────────────────
 
 /**
+ * How long agent-cli waits for a turn's answer: the agent's turn budget plus 10 s,
+ * at least the 120 s default, at most agent-cli's 280 s cap (nginx and the server
+ * allow 300 s per request).
+ */
+export function answerTimeoutSec(turnBudgetSec: unknown): number {
+  const budget = typeof turnBudgetSec === 'number' && turnBudgetSec > 0 ? turnBudgetSec : 110;
+  return Math.min(280, Math.max(120, Math.round(budget) + 10));
+}
+
+/**
  * One turn. agent-cli starts (or signals) the session entity and waits up to
- * 120s for this message's answer; on a timeout it still answers, with a note
- * that the turn is running and will appear in the conversation.
+ * `answerTimeoutSec` (default 120 s) for this message's answer; on a timeout it
+ * still answers, with a note that the turn is running and will appear in the
+ * conversation. The HTTP request waits 10 s longer than agent-cli.
  */
 export async function sendTurn(
   request: {
@@ -121,11 +132,18 @@ export async function sendTurn(
     messageId: string;
     /** A reply to the pending action; the message may then be empty. */
     action?: { decision: string; feedback?: string };
+    /**
+     * The session's yolo switch (F81): true / false sets it, undefined keeps it. The
+     * harness honours it only where the agent allows yolo and the caller is no guest.
+     */
+    yolo?: boolean;
   },
   token: string | null | undefined,
   signal?: AbortSignal,
   /** With a trace id, the turn runs in debug mode so its progress can be streamed. */
-  traceId?: string
+  traceId?: string,
+  /** agent-cli's wait for the answer (see answerTimeoutSec); default 120. */
+  answerTimeout = 120
 ): Promise<AgentCliResult> {
   const result = await executeWorkflow(
     CLI_WFSPEC,
@@ -135,9 +153,16 @@ export async function sendTurn(
       message: request.message,
       message_id: request.messageId,
       ...(request.action && { action: request.action }),
+      ...(request.yolo !== undefined && { yolo: request.yolo }),
+      answer_timeout_sec: answerTimeout,
     },
     token,
-    { ...CHAT_EXECUTE_OPTIONS, signal, ...(traceId && { traceId, debugMode: true }) }
+    {
+      ...CHAT_EXECUTE_OPTIONS,
+      timeoutMs: (answerTimeout + 10) * 1000,
+      signal,
+      ...(traceId && { traceId }),
+    }
   );
   if (typeof result !== 'object' || result === null || !('answer' in result)) {
     throw new Error('Unexpected response from the agent');

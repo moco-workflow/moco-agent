@@ -1,0 +1,55 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# EVOLVE.VALIDATE — validate wfspec files before publishing (design §6.17.1)
+# ================================================================================
+# builtin.wfspec.validate (platform P-1): per file, structure, the DSL static rules and the
+# activity references. Read-only.
+# ================================================================================
+
+header:
+  schema_version: 2.0.0
+  workflow_name: evolve.validate
+  metadata:
+    tool:
+      name: evolve_validate
+      description: >-
+        Validate moco wfspec files (DSL v2 YAML) as `moco validate` does: structure, static rules
+        and that every activity exists with its required input. Pass the files as path -> text.
+        Returns ok and the errors per file. Use before evolve_test and evolve_publish.
+      parameters:
+        type: object
+        properties:
+          files: {type: object, description: "path -> YAML text, e.g. {\"src/my-tool.yaml\": \"header: ...\"}"}
+        required: [files]
+      side_effects: none
+      timeout_sec: 60
+
+input:
+  files: {}
+
+context:
+  report: {}
+
+output:
+  ok: "{{ report.get('ok') is True }}"
+  error_count: "{{ report.get('error_count') }}"
+  warning_count: "{{ report.get('warning_count') }}"
+  files: "{{ [f for f in (report.get('files') or []) if f.get('errors') or f.get('warnings') or f.get('skipped')] }}"
+
+main:
+  tasks:
+    - task_name: reject-no-files
+      raise:
+        if: "{{ not isinstance(files, dict) or not files }}"
+        type: error
+        error_type: AbortError
+        message: "evolve.validate: files must be a non-empty mapping of path -> text"
+
+    - task_name: validate
+      activity:
+        type: builtin.wfspec.validate
+        input:
+          files: "{{ {str(k): str(v) for k, v in files.items()} }}"
+      output:
+        set:
+          - report: "{{ _ or {} }}"

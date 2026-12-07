@@ -94,3 +94,87 @@ export function AgentToolsets({ tools }: { tools: ToolManifest[] }) {
     </SettingsCard>
   );
 }
+
+type ActivityAccess = 'standard' | 'extended' | 'full';
+
+const ACCESS_CHOICES: { value: ActivityAccess; label: string; detail: string }[] = [
+  { value: 'standard', label: 'Standard', detail: 'Only the curated activity allowlist (http, sql, gdrive, llama_index, typesafe, k8s reads).' },
+  {
+    value: 'extended',
+    label: 'Extended',
+    detail: 'Every activity except deploy, secrets, state, schedules, shell and coding agents.',
+  },
+  {
+    value: 'full',
+    label: 'Full',
+    detail: 'Every activity, including deploy, secrets, state, schedules, shell and coding agents. Those always ask for approval.',
+  },
+];
+
+/**
+ * How much of the moco platform the moco-platform toolset reaches (design §6.9.13):
+ * config.tools.platform.activity_access, agent tier, admins only. Writes the one key, so
+ * tools.overrides and tools.config are untouched (dicts merge field by field).
+ * Shared workflows are always reachable; the tier governs activities only.
+ */
+export function PlatformAccess() {
+  const { agentConfig } = useAgent();
+  const { busy, error, save } = useAgentConfig();
+  const tools = (agentConfig?.config.tools ?? {}) as { platform?: { activity_access?: string } };
+  const current = (tools.platform?.activity_access as ActivityAccess | undefined) ?? 'standard';
+  const [draft, setDraft] = useState<ActivityAccess>(current);
+  useEffect(() => setDraft(current), [current]);
+
+  if (!agentConfig) return null;
+  const enabled = ((agentConfig.config.toolsets as string[] | undefined) ?? []).includes('moco-platform');
+  const agentTools = (agentConfig.tiers.agent?.tools ?? {}) as { platform?: unknown };
+  const isOwn = agentTools.platform !== undefined;
+  const disabled = busy !== null;
+
+  return (
+    <SettingsCard
+      title="Platform access"
+      description={
+        enabled
+          ? 'Which moco activities the moco-platform toolset may search and run, as the chatting user. Write and external activities always ask for approval.'
+          : 'Enable the moco-platform toolset above to let this agent search and run moco activities and shared workflows.'
+      }
+      badge={<OwnershipBadge isOwn={isOwn} tier="agent" />}
+      footer={
+        <button
+          type="button"
+          onClick={() =>
+            void save('agent', { tools: { platform: { activity_access: draft } } }, 'platform').catch(() => {})
+          }
+          disabled={disabled || draft === current}
+          className={primaryButton}
+        >
+          {busy === 'platform' ? 'Saving…' : 'Save'}
+        </button>
+      }
+    >
+      {error && <ErrorNote>{error}</ErrorNote>}
+      <div className="flex flex-col gap-2">
+        {ACCESS_CHOICES.map((c) => {
+          return (
+            <label key={c.value} className="flex items-start gap-2 text-xs text-gray-300">
+              <input
+                type="radio"
+                name="activity-access"
+                value={c.value}
+                checked={draft === c.value}
+                disabled={disabled}
+                onChange={() => setDraft(c.value)}
+                className="mt-0.5"
+              />
+              <span>
+                <span className="font-medium">{c.label}</span>
+                <span className="ml-2 text-gray-500">{c.detail}</span>
+              </span>
+            </label>
+          );
+        })}
+      </div>
+    </SettingsCard>
+  );
+}

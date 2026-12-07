@@ -95,9 +95,10 @@ context:
     session: [models.inference.model, models.inference.temperature, disabled_profiles]
   secret_name_pattern: "^(global/)?[A-Za-z0-9_.-]{1,128}$"
   # Dotted paths: a patch may neither set one nor replace an ancestor of one.
-  # access.namespace_admins is definition-only; the other two are computed (F48).
+  # access.namespace_admins is definition-only; the other two are computed (F48), and
+  # hitl.yolo_active is computed per session (F81).
   agent_forbidden: [agent_id, harness, access.namespace_admins,
-                    access.caller_is_namespace_admin, access.namespace_id]
+                    access.caller_is_namespace_admin, access.namespace_id, hitl.yolo_active]
   # Seeded so the output is bound on the invalid-input path, where nothing loads.
   ok: false
   data:
@@ -300,6 +301,18 @@ functions:
                                             caller_is_namespace_admin=ns_admin.get('is_admin') is True,
                                             namespace_id=ns_admin.get('namespace_id')))
                    if isinstance(config.get('access'), dict) else config }}
+            # Yolo (F81): allow_yolo is the admin's gate, so it comes from the defaults,
+            # the definition and the agent row only -- a user row never opens it, even one
+            # written around validate. yolo_active is the session's to compute: never
+            # trusted from a tier.
+            - _yolo_tiers: >-
+                {{ [((harness_defaults.get('defaults') or {}).get('hitl') or {}).get('allow_yolo'),
+                    ((reg.get('definition') or {}).get('hitl') or {}).get('allow_yolo'),
+                    (((agent_row or {}).get('sections') or {}).get('hitl') or {}).get('allow_yolo')] }}
+            - config: >-
+                {{ dict(config, hitl=dict(config.get('hitl') if isinstance(config.get('hitl'), dict) else {},
+                                          allow_yolo=([v for v in _yolo_tiers if isinstance(v, bool)] or [False])[-1],
+                                          yolo_active=False)) }}
 
   # The tier allowlist, the catalog and the capability rules, over the config a
   # save would produce. `config` is the current resolved config.

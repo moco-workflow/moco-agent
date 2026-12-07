@@ -1,0 +1,338 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# TOOL-PLATFORM — the moco platform as tools: search, describe, resolve (design §6.9.13)
+# ================================================================================
+#
+#   mode      in                                   data out
+#   ───────── ──────────────────────────────────── ────────────────────────────────────────
+#   search    config, query, kind?, limit?         {tier, results: [{name, kind, description,
+#                                                    side_effects, needs_approval}], total,
+#                                                    outside_tier: null | {names, reason}}
+#   describe  config, name                         {name, kind, description, side_effects,
+#                                                    needs_approval, input_schema}
+#   resolve   config, tool, args                   {target, kind, side_effects, force_approve,
+#                                                    binding, input}
+#
+# The data behind the four `moco-platform` built-ins (tool-catalog): moco_search,
+# moco_describe, moco_run_activity, moco_run_workflow. tool-executor dispatches search and
+# describe here, and calls `resolve` for a run call BEFORE authorising it: the target's side
+# effects decide the call's permission (tool-executor takes the strictest of the meta-tool's
+# effective permission, the target's default and a per-target override).
+#
+# WHAT IS REACHABLE
+#   activities  by the agent's tier, config.tools.platform.activity_access (agent tier only):
+#                 standard  tool-registry activity_allowlist (the default)
+#                 extended  every catalog activity except tool-registry activity_denylist
+#                 full      every activity. A denylisted type is force_approve: never auto,
+#                           never session-granted. Safe because the platform authorizes deploy
+#                           writes itself (P-3) and every call runs as the user
+#               side effects: tool-registry activity_min_side_effects, else `external`.
+#   workflows   the latest version of every package SHARED TO ALL on this stage
+#               (builtin.deploy.query.list_shared_workflows: wfspec share_to_all or a '*'
+#               target), plus packages this agent built for the caller (manifest
+#               origin.agent_id, via get_user_deployments). One entry per wfspec in
+#               manifest.workflows (platform P-2); for a package published before it, its
+#               declared tools (manifest.tools), else its main wfspec. Never agent-* (the harness and agent packages)
+#               or moco-evolve packages: those are not tools, and publishing goes only through the moco-evolve
+#               toolset an admin enables. side effects: the wfspec's header.metadata.tool
+#               declaration (manifest.tools), else `external`.
+#
+# `resolve` re-checks everything at call time; it never trusts a search result. Every call
+# runs as the calling user, so platform authorization (deployment targeting, P-3 privileges,
+# activity authz tags) still applies on top.
+#
+# Read-only: it lists catalogs and deployments, never runs a target and writes no state.
+# ================================================================================
+
+header:
+  schema_version: 2.0.0
+  workflow_name: tool-platform
+
+context:
+  valid_modes: ["search", "describe", "resolve"]
+  valid_kinds: ["activity", "workflow", "any"]
+  run_tools: {moco_run_activity: activity, moco_run_workflow: workflow}
+  ref_pattern: "^[a-z0-9][a-z0-9_.-]{0,63}/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+  activity_type_pattern: "^[a-z][a-z0-9_]*(\\.[a-z0-9_]+)+$"
+  # agent-* covers agent-harness* (not tools) and agent packages (definitions, prompts, hooks,
+  # subagents: harness extensions, offered through toolsets if at all); moco-evolve only
+  # through its own toolset.
+  excluded_package_prefixes: ["agent-", "moco-evolve"]
+  # Generic words: a query of only these ("list the shared workflows you can run") browses.
+  stopwords: ["the", "and", "for", "with", "that", "this", "from", "into", "what", "which",
+              "can", "how", "use", "get", "run", "moco", "activity", "activities", "workflow",
+              "workflows", "tool", "tools", "all", "list", "show", "shared", "available", "you",
+              "are", "there", "any", "find", "search", "able", "have", "does"]
+  default_limit: 10
+  max_limit: 25
+  workflow_timeout_sec: 300
+  # Seeded: tasks are skipped on many paths.
+  ok: false
+  data:
+  error:
+  rules: {}
+  activities: []
+  shared: []
+  own: []
+  described: {}
+  matched: []
+  outside: []
+
+input:
+  mode: search
+  agent_id:
+  config: {}
+  # search
+  query: ""
+  kind: any
+  limit:
+  # describe
+  name:
+  # resolve
+  tool:
+  args: {}
+
+output:
+  ok: "{{ ok }}"
+  data: "{{ data }}"
+  error: "{{ error }}"
+
+main:
+  tasks:
+
+    - task_name: reject-unknown-mode
+      raise:
+        if: "{{ mode not in valid_modes }}"
+        type: error
+        error_type: AbortError
+        message: "tool-platform: invalid mode '{{ mode }}'. Must be one of: {{ ', '.join(valid_modes) }}"
+
+    - task_name: read-rules
+      workflow:
+        ref: tool-registry
+        mode: inline
+        input:
+          mode: activity_rules
+      output:
+        set:
+          - rules: "{{ ((_ or {}).get('data') or {}) }}"
+
+    # ── what this call is about ──────────────────────────────────────────────
+    - task_name: plan
+      set:
+        - _cfg: "{{ config or {} }}"
+        - _asked: "{{ str((((_cfg.get('tools') or {}).get('platform') or {}).get('activity_access')) or 'standard') }}"
+        - tier: "{{ _asked if _asked in (rules.get('tiers') or []) else 'standard' }}"
+        - tier_note: >-
+            {{ ('unknown activity_access ' + _asked + '; acting as standard')
+                 if _asked not in (rules.get('tiers') or []) else None }}
+        - uid: '{{ str(__user_info__.get("user_id")) }}'
+        - aid: '{{ str(agent_id or "").strip() }}'
+        - want_kind: "{{ kind if kind in valid_kinds else 'any' }}"
+        - target_kind: >-
+            {{ run_tools.get(str(tool or '')) if mode == 'resolve' else
+               ('workflow' if '/' in str(name or '') else 'activity') if mode == 'describe' else None }}
+        - want_name: >-
+            {{ str(((args or {}).get('activity_type') if target_kind == 'activity' else (args or {}).get('workflow')) or '').strip()
+                 if mode == 'resolve' else str(name or '').strip() }}
+        - need_activities: "{{ (mode == 'search' and want_kind in ['activity', 'any']) or target_kind == 'activity' }}"
+        - need_workflows: "{{ (mode == 'search' and want_kind in ['workflow', 'any']) or target_kind == 'workflow' }}"
+        - bad_input: >-
+            {{ 'tool must be moco_run_activity or moco_run_workflow' if mode == 'resolve' and target_kind is None else
+               'name is required' if mode == 'describe' and not want_name else
+               'activity_type is required' if mode == 'resolve' and target_kind == 'activity' and not want_name else
+               'workflow is required, as <package>/<workflow_name>' if mode == 'resolve' and target_kind == 'workflow' and not want_name else
+               'input must be a JSON object' if mode == 'resolve' and not isinstance((args or {}).get('input', {}), dict) else
+               None }}
+
+    # ── activities: the catalog (no schemas when searching) ─────────────────
+    - task_name: list-activities
+      skip_if: "{{ bad_input is not None or not need_activities }}"
+      activity:
+        type: builtin.activity.list_manifests
+        input:
+          include: "{{ [want_name] if mode != 'search' else None }}"
+          max_schema_chars: "{{ 100 if mode == 'search' else 20000 }}"
+      output:
+        set:
+          - activities: "{{ [a for a in ((_ or {}).get('activities') or []) if isinstance(a, dict) and a.get('type')] }}"
+
+    # ── workflows: shared to all, plus what this agent built for the caller ──
+    - task_name: list-shared
+      skip_if: "{{ bad_input is not None or not need_workflows }}"
+      activity:
+        type: builtin.deploy.query.list_shared_workflows
+        input:
+          stage_id: "{{ __sys_info__.get('tier') or 'dev' }}"
+      output:
+        set:
+          - shared: "{{ [d for d in (_ or []) if isinstance(d, dict)] }}"
+      on_error:
+        catch: true
+        do:
+          set:
+            - shared: []
+
+    - task_name: list-own
+      skip_if: "{{ bad_input is not None or not need_workflows or not aid }}"
+      activity:
+        type: builtin.deploy.query.get_user_deployments
+        input:
+          user_id: "{{ uid }}"
+          stage_id: "{{ __sys_info__.get('tier') or 'dev' }}"
+      output:
+        set:
+          - own: >-
+              {{ [d for d in (_ or []) if isinstance(d, dict)
+                  and (((d.get('manifest') or {}).get('origin') or {}).get('agent_id')) == aid] }}
+      on_error:
+        catch: true
+        do:
+          set:
+            - own: []
+
+    # ── one candidate list: {name, kind, description, side_effects, ...} ────
+    - task_name: build-candidates
+      skip_if: "{{ bad_input is not None }}"
+      set:
+        - _allow: "{{ rules.get('allowlist') or [] }}"
+        - _deny: "{{ rules.get('denylist') or [] }}"
+        - _mins: "{{ rules.get('min_side_effects') or {} }}"
+        - _dflt: "{{ rules.get('default_min_side_effects') or 'external' }}"
+        - act_candidates: >-
+            {{ [{'name': a['type'], 'kind': 'activity',
+                 'description': str(a.get('description') or '').strip(),
+                 'tags': a.get('tags') or [],
+                 'side_effects': _mins.get(a['type'], _dflt),
+                 'force_approve': tier == 'full' and _dn,
+                 'input_schema': a.get('input_schema'),
+                 'schema_too_large': bool(a.get('schema_too_large'))}
+                for a, _al, _dn in ((a,
+                                     any(a['type'].startswith(e) if e.endswith('.') else a['type'] == e for e in _allow),
+                                     any(a['type'].startswith(e) if e.endswith('.') else a['type'] == e for e in _deny))
+                                    for a in activities)
+                if (tier == 'standard' and _al) or (tier == 'extended' and not _dn) or tier == 'full'] }}
+        # Newest version per package, shared first (a package in both lists is listed once).
+        - _deps: "{{ shared + own }}"
+        - _latest: >-
+            {{ list({str(d.get('wfspec_name')): d
+                     for d in sorted(_deps, key=lambda d: (int(d.get('version_major') or 0), int(d.get('version_minor') or 0), int(d.get('version_patch') or 0)))
+                     if not any(str(d.get('wfspec_name') or '').startswith(p) for p in excluded_package_prefixes)}.values()) }}
+        - wf_candidates: >-
+            {{ [{'name': str(d.get('wfspec_name')) + '/' + str(w.get('workflow_name')), 'kind': 'workflow',
+                 'description': str(_tool.get('description') or w.get('description') or (d.get('manifest') or {}).get('description') or '').strip(),
+                 'tags': w.get('tags') or [],
+                 'side_effects': _tool.get('side_effects') if _tool.get('side_effects') in ['none', 'read', 'write', 'external'] else 'external',
+                 'force_approve': False,
+                 'input_schema': _tool.get('parameters') if isinstance(_tool.get('parameters'), dict) else w.get('input'),
+                 'schema_too_large': False,
+                 'built_by_agent': d in own and d not in shared}
+                for d in _latest
+                for w in (((d.get('manifest') or {}).get('workflows'))
+                          or ([{'workflow_name': t.get('workflow_name')} for t in ((d.get('manifest') or {}).get('tools') or [])
+                               if isinstance(t, dict) and t.get('workflow_name')]
+                              or [{'workflow_name': d.get('wfspec_name'), 'description': (d.get('manifest') or {}).get('description')}]))
+                if isinstance(w, dict) and w.get('workflow_name') and not str(w.get('workflow_name')).startswith('sys.')
+                for _tool in [next((t for t in ((d.get('manifest') or {}).get('tools') or [])
+                                    if isinstance(t, dict) and t.get('workflow_name') == w.get('workflow_name')), {})]] }}
+        - candidates: "{{ act_candidates + wf_candidates }}"
+        # Catalog activities this tier does not reach: named by search (never runnable), so the
+        # model can say "exists, but not enabled for this agent" instead of guessing. Results are
+        # DATA only: no instruction-like text, which the guard's injection screen replaces.
+        - _reach: "{{ set(c['name'] for c in act_candidates) }}"
+        - outside: >-
+            {{ [{'name': a['type'], 'kind': 'activity', 'description': str(a.get('description') or '').strip(), 'tags': a.get('tags') or []}
+                for a in activities if a['type'] not in _reach] }}
+
+    # ══════════════════════════════════════════════════════════════════════
+    # SEARCH — word overlap over name, description and tags (as tool-selector)
+    # ══════════════════════════════════════════════════════════════════════
+    - task_name: mode-search
+      skip_if: "{{ mode != 'search' or bad_input is not None }}"
+      set:
+        - _words: "{{ [w for w in re.findall(r'[a-z0-9]+', str(query).lower()) if len(w) > 2 and w not in stopwords] }}"
+        - _lim: "{{ max(1, min(int(limit or default_limit), max_limit)) }}"
+        # No word left to match ("list the shared workflows"): browse every candidate.
+        - browse: "{{ not _words }}"
+        - _scored: >-
+            {{ sorted([(sum(2 for w in _words if w in _nt) + sum(1 for w in _words if w in _dt), c)
+                       for c in candidates
+                       for _nt, _dt in [(set(re.findall(r'[a-z0-9]+', c['name'].lower())),
+                                         set(re.findall(r'[a-z0-9]+', (c['description'] + ' ' + ' '.join(str(t) for t in c['tags'])).lower())))]],
+                      key=lambda p: (-p[0], p[1]['name'])) }}
+        - _outside_hits: >-
+            {{ [c['name'] for s, c in sorted([(sum(2 for w in _words if w in set(re.findall(r'[a-z0-9]+', c['name'].lower())))
+                                                 + sum(1 for w in _words if w in set(re.findall(r'[a-z0-9]+', (c['description'] + ' ' + ' '.join(str(t) for t in c['tags'])).lower()))), c)
+                                                for c in outside], key=lambda p: (-p[0], p[1]['name'])) if s > 0][:5] }}
+        - ok: true
+        - data: >-
+            {{ {'tier': tier, 'tier_note': tier_note, 'total': len(candidates),
+                'outside_tier': ({'names': _outside_hits,
+                                  'reason': 'not enabled for this agent: its activity tier is ' + tier
+                                            + '; an agent admin can raise the tier (extended or full) in Tools -> Platform access'}
+                                 if _outside_hits else None),
+                'results': [{'name': c['name'], 'kind': c['kind'], 'description': c['description'][:240],
+                             'side_effects': c['side_effects'],
+                             'needs_approval': c['force_approve'] or c['side_effects'] not in ['none', 'read']}
+                            for s, c in _scored if s > 0 or browse][:_lim],
+                'browse': browse} }}
+
+    # ══════════════════════════════════════════════════════════════════════
+    # DESCRIBE / RESOLVE — one target
+    # ══════════════════════════════════════════════════════════════════════
+    # The model reads TEXT, not a JSON blob: the guard's injection screen scores structured
+    # JSON as instruction-like on the CPU classifier (0.44-0.52 for an empty result), and
+    # replaces it. One line per result, facts only.
+    - task_name: render-search-text
+      skip_if: "{{ mode != 'search' or not ok }}"
+      set:
+        - data: >-
+            {{ dict(data, text=(
+                 ('No match' if not data['results'] else
+                  ('Listing ' if data['browse'] else 'Found ') + str(len(data['results'])) + ' of ' + str(data['total']) + ' reachable')
+                 + ' (activity tier ' + data['tier'] + ').'
+                 + ''.join(chr(10) + '- ' + r['name'] + ' [' + r['kind'] + '; side effects ' + r['side_effects']
+                           + ('; needs approval' if r['needs_approval'] else '') + ']: ' + r['description'][:200]
+                           for r in data['results'])
+                 + ((chr(10) + 'Not enabled for this agent (' + data['outside_tier']['reason'] + '): '
+                     + ', '.join(data['outside_tier']['names'])) if data.get('outside_tier') else '')
+                 + ((chr(10) + 'Tier note: ' + data['tier_note']) if data.get('tier_note') else ''))) }}
+
+    - task_name: find-target
+      skip_if: "{{ mode == 'search' or bad_input is not None }}"
+      set:
+        - matched: "{{ [c for c in candidates if c['name'] == want_name and c['kind'] == target_kind] }}"
+        - described: "{{ matched[0] if matched else {} }}"
+        - _schema: "{{ described.get('input_schema') if isinstance(described.get('input_schema'), dict) else {} }}"
+        - _in: "{{ (args or {}).get('input') or {} }}"
+        - _missing: "{{ [k for k in (_schema.get('required') or []) if k not in _in] if mode == 'resolve' else [] }}"
+        - _why: >-
+            {{ None if matched else
+               ('workflow must be <package>/<workflow_name>') if target_kind == 'workflow' and not re.match(ref_pattern, want_name) else
+               ('activity ' + want_name + ' is not reachable for this agent (tier ' + tier + ')') if target_kind == 'activity' else
+               ('workflow ' + want_name + ' is not shared to all on this stage') }}
+        - ok: "{{ bool(matched) and not _missing }}"
+        - error: >-
+            {{ None if ok else
+               {'code': 'not_found', 'message': _why + '; use moco_search', 'retryable': False} if not matched else
+               {'code': 'invalid_arguments', 'message': 'input is missing ' + ', '.join(_missing) + ' (see moco_describe)', 'retryable': False} }}
+        - data: >-
+            {{ None if not ok else
+               {'name': described['name'], 'kind': described['kind'], 'description': described['description'],
+                'side_effects': described['side_effects'],
+                'needs_approval': described['force_approve'] or described['side_effects'] not in ['none', 'read'],
+                'input_schema': described.get('input_schema'),
+                'schema_too_large': described.get('schema_too_large')} if mode == 'describe' else
+               {'target': described['kind'] + ':' + described['name'], 'kind': described['kind'],
+                'side_effects': described['side_effects'], 'force_approve': described['force_approve'],
+                'input': _in,
+                'binding': ({'activity': {'type': described['name'], 'input_template': {}, 'merge_args': False}}
+                            if described['kind'] == 'activity' else
+                            {'wfspec': {'name': 'tool.run-workflow', 'workflow': {'ref': described['name']},
+                                        'timeout_sec': workflow_timeout_sec}})} }}
+
+    - task_name: shape-bad-input
+      skip_if: "{{ bad_input is None }}"
+      set:
+        - ok: false
+        - error: "{{ {'code': 'invalid_input', 'message': bad_input, 'retryable': False} }}"

@@ -165,9 +165,14 @@ via `encrypted_auth_token`).
 - `validate` cannot compile a template (the sandbox has no `eval`); it checks balance and
   dunders, and the full check is `dry_run` rendering each manifest's `examples` (step 10).
   Rendering in the executor uses an inline child with only `args, result, config, user_id` in
-  its context and a `#python#python` second pass, which applies to strings only, so an
+  its context and a `|python|python` second pass, which applies to strings only, so an
   `input_template` mapping is rendered leaf by leaf.
-- **Phase 4 (plan-19, design §6.17):** workflow tools for claude profiles (F75); a `side_effects` floor for workflow tools wrapping deploy (the F68 rule for kind `workflow`); embedding pre-selection for large toolsets; `evolve.register` edits a provider's `import.include` through `tool-provider update`; new manifest flag `policy.allow_agent_auto` lets an agent-tier override make a write tool `auto` (design §6.9.7, §6.17.1). Platform F76 (no server-side `manifest.tools`).
+- **F80 resolved (tools 0.16.0, 2026-12-03, design §6.9.13):** the `moco-platform` toolset (`moco_search`, `moco_describe`, `moco_run_activity`, `moco_run_workflow` over `tool-platform`), activity tiers, per-call permission from the target. Tests: `tool-platform.test.yaml`, `tool-executor.platform.test.yaml`.
+- **F81 yolo mode (tools 0.18.0, design §6.11.1):** `tool-executor authorise` approves every
+  call that reaches it when `config.hitl.yolo_active` (stamped by agent-session). `tool-policy`
+  is unchanged, so `effective_permission` stays truthful. Async jobs re-validate a synthetic
+  `yolo:<args_hash>` token, and the audit has `auto_approved: yolo`.
+- **Phase 4 (plan-19, design §6.17):** workflow tools for claude profiles (F75); a `side_effects` floor for workflow tools wrapping deploy (the F68 rule for kind `workflow`); embedding pre-selection for large toolsets; `evolve.register` edits a provider's `import.include` through `tool-provider update`; new manifest flag `policy.allow_agent_auto` lets an agent-tier override make a write tool `auto` (design §6.9.7, §6.17.1). Platform F76 resolved in code (P-1 `builtin.wfspec.validate`, P-2 server-side `manifest.tools` / `.schedules` / `.workflows`).
 
 ## 9. Done when
 

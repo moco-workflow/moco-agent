@@ -65,13 +65,21 @@ is at the top of `docs/plan-00-overview.md`; per phase:
   `usage_day` row, `decided_by` / `classifier_degraded` (F72), feedback counters and the opt-in feedback
   pool, `agent-cli eval_run`, `eval-store` / `eval-run` / `eval-run-all` (nightly schedule installed
   paused), `qset.eval.judge`, `admin.evolution`, UI 👎 form and Activity → Health. Next: 4b (the
-  `moco-evolve` toolkit, blocked on platform P-1–P-3), F78 (protect the evolve namespaces), F79.
+  `moco-evolve` toolkit, since built), F78 (protect the evolve namespaces), F79.
+- **Platform toolset and 4b toolkit (tools 0.16.0, `moco-evolve` 0.1.0, 2026-12-03, F80)**: toolset
+  `moco-platform` (design §6.9.13): `moco_search` / `moco_describe` / `moco_run_activity` /
+  `moco_run_workflow` over `tool-platform`, activity tiers (`tools.platform.activity_access`), workflows
+  shared to all, per-call permission from the target; UI Tools → Platform access. Platform P-1–P-3
+  built and deployed in moco-core (`builtin.wfspec.validate`, server-side manifest, deploy
+  authorization), so 4b is unblocked: `toolkits/moco-evolve/` (validate, read_package, test, publish,
+  release). Verified live on the dev stage: routing to `react`, search, the outside-tier note, shared
+  workflows. Next: `evolve.build` (F75), register.
 - **Phase 4 designed (2026-11-29): self-evolution** (design §6.17, `docs/plan-19-self-evolution.md`,
   platform side `moco-core/docs/self-evolving-runtime.md`). Build/test/publish/release are moco
   workflows (`sys.run_test`, `sys.deploy.package.*`) exposed as the `moco-evolve` toolset an admin
   enables per agent, each tool `auto` or `approve`, run as the caller. New package
   `agent-harness-evolve`; the evolver agent; harness self-improvement behind gates and a protected
-  core. Findings F71–F77; 4b is blocked on platform P-1–P-3 (F74, F76).
+  core. Findings F71–F77; platform P-1–P-3 (F74, F76) are done.
 - **Open platform / ops findings**: F52, plan-00 §6 (F50 closed, F51 obsolete). F47 (one dev worker's concurrency) and F46
   (local classifier latency) are Low: dev-machine limits, solved by more worker instances or a
   faster classifier backend.
@@ -85,7 +93,7 @@ download a browser. Vite does not watch `/mnt/c`, so restart `npm run dev` after
 | File | What it is | Authority |
 | --- | --- | --- |
 | `docs/design.md` | The design (draft v4.3): Part I harness, Part II reference agent, Part III delivery. The "Changes from …" sections at the top summarise v4.3 (measurements), v4.2 (DSL v2) and v4.1 (phase 0) | **Source of truth** for behaviour and contracts |
-| `docs/plan-00-overview.md` | Build order, phase cross-walk, shared conventions, **review findings F1–F79** (with status; F35–F41 from phase 0, F42–F43 from the DSL v2 migration, F44–F47 from plans 05, 09, 14 and 18, F48 namespace admins, F49–F53 from phase 2, F54–F65 from phase 3, F66–F70 since, F71–F77 from the phase-4 design, F78–F79 from phase 4a), simplifications S1–S14 | Source of truth for build order and open findings |
+| `docs/plan-00-overview.md` | Build order, phase cross-walk, shared conventions, **review findings F1–F80** (with status; F35–F41 from phase 0, F42–F43 from the DSL v2 migration, F44–F47 from plans 05, 09, 14 and 18, F48 namespace admins, F49–F53 from phase 2, F54–F65 from phase 3, F66–F70 since, F71–F77 from the phase-4 design, F78–F79 from phase 4a, F80 the platform toolset), simplifications S1–S14 | Source of truth for build order and open findings |
 | `docs/plan-00a-walking-skeleton.md` | Phase 0: walking skeleton + measurements | Where work starts |
 | `docs/plan-01` … `docs/plan-19` | One implementation plan per top-level module, numbered in build (dependency) order. `plan-15` is only a pointer (telemetry was folded into `plan-14`); `plan-19` is phase 4, self-evolution | Per-module roadmap |
 | `docs/agent-permission.md` | Reader's guide to roles and permissions (denied / guest / user / admin, namespace admins), summarising design §6.13 | Summary only: design.md wins |
@@ -120,6 +128,7 @@ moco-agent/
 ├── agents/moco-assistant/     # package: agent-moco-assistant (plan-18)
 ├── agents/ops-assistant/      # package: agent-ops-assistant (plan-18)
 ├── eval/measure/              # package: agent-harness-measure (M1–M6 drivers, dev stage only)
+├── toolkits/moco-evolve/      # package: moco-evolve (phase 4b tool workflows; not agent-harness*)
 ├── ui/                        # harness UI: React/Vite, `npm run dev` on :3004 (see ui/README.md)
 └── scripts/                   # dev-stage.sh (publish/deploy/chat), measure.sh, check-packages.py
 ```
@@ -196,7 +205,10 @@ raise it, don't just code it.
   an acquired token alike (http / mcp `encrypted_auth_token`), pass the encrypted, short-lived output
   of `builtin.secret.get`; never a plaintext value.
 - **Extensions tighten, never loosen**: hooks, guard checks and user/agent config can restrict
-  permissions but cannot grant them. `deny` always wins.
+  permissions but cannot grant them. `deny` always wins. The single exception is admin-gated
+  yolo mode (F81, design §6.11.1): `hitl.allow_yolo` (agent tier) plus a per-session switch makes
+  `tool-executor` approve without asking. It never lifts a deny, a limit or a guest restriction,
+  and `config.hitl.yolo_active` is computed by the session only.
 - **Memory is not knowledge**: memory is never citable, and conversations never write the
   `agent` scope (only human-approved promotion does).
 
@@ -206,8 +218,12 @@ raise it, don't just code it.
   persist_state, never the live entity.
 - `checkpoint_policy` only works when the `state_machine` *is* the body — hence one state
   machine in `agent-session`, and the agent loop as a child.
-- The client waits 120s (UI aborts at 130s): a synchronous turn must finish in ~110s; longer work
-  becomes an async job.
+- The client waits 120s by default: a synchronous turn must finish in ~110s; longer work becomes
+  an async job. For a slow model an admin raises `limits.turn_budget_sec` (and
+  `limits.profile_budget_sec`, which extends every profile's budget) at the agent tier, up to
+  ~270: agent-cli's `answer_timeout_sec` is capped at 280 because nginx and the CLI allow 300 s
+  per request. The UI sizes its wait from `turn_budget_sec`; `dev-stage.sh chat` reads
+  `MOCO_ANSWER_TIMEOUT`.
 - `mode: detached` falls back to inline when a *file* is run, and the CLI bundler only
   follows literal `workflow.ref` references. So develop against a **dev stage**: publish
   the harness and agent packages and run entry points by name. `moco run <file>` is only for leaf
@@ -288,7 +304,7 @@ raise it, don't just code it.
 - A `parallel` loop whose body is an inline child that starts a `sync` grandchild collides on
   the grandchild's workflow id (F52): run it sequentially.
 - To evaluate a data template (a manifest's `{{ }}` strings) with a restricted scope, run
-  `tool-render` inline: a value's second `#python` pass applies to strings only.
+  `tool-render` inline: a value's second `|python` pass applies to strings only.
 - Port from the old agent where a plan's Reuse section says so. It was removed from the tree
   (commit da0ce1f): read it from history, `git show da0ce1f^:moco-examples-internal/moco-agent/src/<file>`
   (its tests under `.../moco-agent/tests/` are the parity baseline). That code is DSL v1: convert
@@ -325,7 +341,7 @@ scripts/dev-stage.sh && scripts/dev-stage.sh chat "hello"    # deployed, by name
 - **Integration-test `input` is never evaluated**: `"{{ 'x' * 5000 }}"` arrives as that literal
   string (v2 does not evaluate a declared `input`). Write fixtures out literally. Unit-test
   input is evaluated, because the runner wraps it in a `set`: one map, so its keys cannot read
-  each other, and a fixture holding `{{ }}` templates needs `name#literal`. The unit runner does
+  each other, and a fixture holding `{{ }}` templates needs `name|literal`. The unit runner does
   load the wfspec's `context` and `input` defaults, but you must pass the step's `skip_if` names.
 - **No YAML merge keys** (`<<: *anchor`) in test files: the loader passes `<<` through as a
   key (`WorkflowSpecError: context:`). Spell fixtures out.

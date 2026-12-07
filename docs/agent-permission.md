@@ -121,7 +121,10 @@ a defence such as an injection threshold.
 ## Principles
 
 - **Extensions tighten, never loosen.** Hooks, guard checks and user or agent config can restrict
-  permissions but can't grant them. `deny` always wins.
+  permissions but can't grant them. `deny` always wins. The one exception is **yolo mode** (F81,
+  design §6.11.1). An admin allows it per agent (`hitl.allow_yolo`, agent tier only), and a
+  user or admin, never a guest, switches it on for one conversation. Approvals are then skipped,
+  but a `deny`, a limit or a guest restriction still holds.
 - **Admins select, users disable.** Admins choose among deployed extensions (enable a profile,
   attach a toolset, pin a prompt version). Users can only *disable* profiles for themselves.
 - **Freshness.** `agent-admin` resolves config on every call, so a role change applies at once

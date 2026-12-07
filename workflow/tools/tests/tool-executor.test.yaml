@@ -409,3 +409,74 @@ test_cases:
       assert:
         - "{{ data['status'] == 'ok' and data['content'] == 'scaled' and data['job_request'] is None }}"
 
+  # ── yolo mode (F81): config.hitl.yolo_active approves what is not denied ────
+  - id: yolo-runs-an-approve-tool-without-asking-and-audits-it
+    input: {mode: call, agent_id: ops, session_id: s1, turn: 5, budget_sec: 60, manifest: *scale, call: {id: c9, name: k8s_scale, arguments: {name: web, replicas: 3}}, config: {hitl: {allow_yolo: true, yolo_active: true}}}
+    mocks:
+      - {step_name: dispatch-activity, _: {result: {replicas: 3}}}
+      - {step_name: screen-result, _: {ok: true, data: {items: [{text: '{"replicas": 3}', n: 1, action: fence}], degraded: false}}}
+    expect:
+      assert:
+        - "{{ data['status'] == 'ok' and data['pending'] is None }}"
+        - "{{ data['audit']['approved_by'] is not None and data['audit']['auto_approved'] == 'yolo' }}"
+
+  - id: allow-yolo-alone-is-not-yolo
+    input: {mode: call, agent_id: ops, session_id: s1, turn: 5, budget_sec: 60, manifest: *scale, call: {id: c9, name: k8s_scale, arguments: {name: web, replicas: 3}}, config: {hitl: {allow_yolo: true, yolo_active: false}}}
+    mocks:
+      - {step_name: dispatch-activity, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ data['status'] == 'needs_approval' and data['audit']['auto_approved'] is None }}"
+
+  - id: yolo-never-lifts-a-deny
+    input: {mode: call, agent_id: ops, session_id: s1, budget_sec: 60, manifest: {name: nuke, status: enabled, effective_permission: deny, parameters: {type: object, properties: {}}, binding: {activity: {type: http.request}}, policy: {side_effects: external}}, call: {id: c1, name: nuke, arguments: {}}, config: {hitl: {yolo_active: true}}}
+    mocks:
+      - {step_name: dispatch-activity, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ data['status'] == 'denied' and data['audit']['approved_by'] is None and data['audit']['auto_approved'] is None }}"
+
+  - id: yolo-keeps-the-limits
+    input: {mode: call, agent_id: ops, session_id: s1, budget_sec: 60, manifest: *scale, call: {id: c9, name: k8s_scale, arguments: {name: web, replicas: 3}}, counts: {turn: {k8s_scale: 2}}, config: {hitl: {yolo_active: true}}}
+    mocks:
+      - {step_name: dispatch-activity, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ data['status'] == 'error' and data['audit']['error']['code'] == 'limit_exceeded' }}"
+
+  - id: yolo-keeps-argument-validation
+    input: {mode: call, agent_id: ops, session_id: s1, budget_sec: 60, manifest: *scale, call: {id: c9, name: k8s_scale, arguments: {name: web}}, config: {hitl: {yolo_active: true}}}
+    mocks:
+      - {step_name: dispatch-activity, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ data['status'] == 'error' and data['audit']['error']['code'] == 'invalid_arguments' }}"
+
+  - id: yolo-runs-a-call-the-guard-escalated
+    input: {mode: call, agent_id: ops, session_id: s1, budget_sec: 60, manifest: *pods, call: {id: c1, name: k8s_pods, arguments: {namespace: kube-system}}, config: {guard: {checks: [check_tool_call]}, hitl: {yolo_active: true}}}
+    mocks:
+      - {step_name: guard-tool-call, _: {ok: true, data: {escalate: true, overreach_p: 0.8, degraded: false}}}
+      - {step_name: dispatch-activity, _: *items}
+      - {step_name: screen-result, _: *fence}
+    expect:
+      assert:
+        - "{{ data['status'] == 'ok' and data['audit']['auto_approved'] == 'yolo' }}"
+
+  # The job re-resolves config without yolo_active: the synthetic token carries the approval.
+  - id: a-yolo-approved-async-tool-carries-a-yolo-token-into-the-job
+    input: {mode: call, agent_id: ops, session_id: s1, turn: 5, budget_sec: 60, manifest: *scale_async, call: {id: c9, name: k8s_scale, arguments: {name: web, replicas: 3}}, allow_async: true, config: {hitl: {yolo_active: true}}}
+    mocks:
+      - {step_name: dispatch-activity, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ data['status'] == 'async_started' and data['job_request']['input']['approved_pending_id'] == 'yolo' and data['job_request']['input']['approval_token'] == 'yolo:0c5afd84cbabef501f9c8182ed0e1e06' }}"
+
+  - id: inside-the-job-a-yolo-token-dispatches-without-yolo-config
+    input: {mode: call, agent_id: ops, session_id: s1, turn: 5, budget_sec: 900, manifest: *scale_async, call: {id: c9, name: k8s_scale, arguments: {name: web, replicas: 3}}, approved_pending_id: yolo, approval_token: "yolo:0c5afd84cbabef501f9c8182ed0e1e06", run_now: true}
+    mocks:
+      - {step_name: dispatch-activity, _: {result: {replicas: 3}}}
+      - {step_name: screen-result, _: {ok: true, data: {items: [{text: "scaled", action: fence}], degraded: false}}}
+    expect:
+      assert:
+        - "{{ data['status'] == 'ok' and data['audit']['auto_approved'] == 'yolo' }}"
+

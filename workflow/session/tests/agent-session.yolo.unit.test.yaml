@@ -1,0 +1,159 @@
+test_type: unit-test
+
+# agent-session and yolo mode (F81, design §6.11). The steps that own it:
+#
+#   classify-message   a bool `yolo` on the message sets the session's switch; absent keeps it
+#   restore-session    the switch comes back from meta.yolo
+#   apply-yolo         config.hitl.yolo_active = allow_yolo AND switch AND a known
+#                      user/admin caller -- fails closed on anything else
+#
+# tool-executor's yolo cases cover what yolo_active then approves.
+
+wfspec:
+  name: agent-session
+
+test_data:
+  config: &config
+    session: {idle_tick_sec: 300, checkpoint_sec: 240, apology_text: "SORRY"}
+    limits: {turn_budget_sec: 110, max_queued_messages: 1, retire_after_idle_sec: 86400, retire_throwaway_after_idle_sec: 600}
+    memory: {short_term: {recent_turns: 2}}
+    hitl: {allow_yolo: true, yolo_active: false}
+  config_not_allowed: &config_not_allowed
+    session: {idle_tick_sec: 300, checkpoint_sec: 240, apology_text: "SORRY"}
+    limits: {turn_budget_sec: 110, max_queued_messages: 1}
+    hitl: {allow_yolo: false, yolo_active: false}
+
+test_groups:
+
+  - step_name: classify-message
+    test_cases:
+      - id: a-message-with-yolo-true-switches-it-on
+        input:
+          config: *config
+          inbound: {message: "hi", message_id: m1, caller_workflow_id: cli-1, sent_at: "2026-09-28T10:05:00", yolo: true}
+          yolo: false
+          last_turn_started_at: ""
+          last_turn_ended_at: ""
+          last_activity_at: ""
+        expect:
+          assert:
+            - "{{ accept == True and yolo == True }}"
+
+      - id: a-message-with-yolo-false-switches-it-off
+        input:
+          config: *config
+          inbound: {message: "hi", message_id: m1, caller_workflow_id: cli-1, sent_at: "2026-09-28T10:05:00", yolo: false}
+          yolo: true
+          last_turn_started_at: ""
+          last_turn_ended_at: ""
+          last_activity_at: ""
+        expect:
+          assert:
+            - "{{ yolo == False }}"
+
+      - id: a-message-without-yolo-keeps-the-switch
+        input:
+          config: *config
+          inbound: {message: "hi", message_id: m1, caller_workflow_id: cli-1, sent_at: "2026-09-28T10:05:00", yolo: null}
+          yolo: true
+          last_turn_started_at: ""
+          last_turn_ended_at: ""
+          last_activity_at: ""
+        expect:
+          assert:
+            - "{{ yolo == True }}"
+
+      - id: a-non-bool-yolo-is-ignored
+        input:
+          config: *config
+          inbound: {message: "hi", message_id: m1, caller_workflow_id: cli-1, sent_at: "2026-09-28T10:05:00", yolo: "yes"}
+          yolo: false
+          last_turn_started_at: ""
+          last_turn_ended_at: ""
+          last_activity_at: ""
+        expect:
+          assert:
+            - "{{ yolo == False }}"
+
+      - id: a-rejected-message-does-not-change-the-switch
+        input:
+          config: *config
+          inbound: {message: "", message_id: m1, caller_workflow_id: cli-1, sent_at: "2026-09-28T10:05:00", yolo: true}
+          yolo: false
+          last_turn_started_at: ""
+          last_turn_ended_at: ""
+          last_activity_at: ""
+        expect:
+          assert:
+            - "{{ accept == False and yolo == False }}"
+
+  - step_name: restore-session
+    test_cases:
+      - id: the-switch-comes-back-from-meta
+        input:
+          stored_meta: {status: active, turn_count: 4, title: "t", throwaway: false, yolo: true}
+          stored_context: {}
+          reactivated: null
+        expect:
+          assert:
+            - "{{ yolo == True }}"
+
+      - id: a-session-without-meta-yolo-is-off
+        input:
+          stored_meta: {status: active, turn_count: 4, title: "t", throwaway: false}
+          stored_context: {}
+          reactivated: null
+        expect:
+          assert:
+            - "{{ yolo == False }}"
+
+  - step_name: apply-yolo
+    test_cases:
+      - id: allowed-switched-on-and-a-user-is-active
+        input: {config: *config, yolo: true, role: user, role_known: true}
+        expect:
+          assert:
+            - "{{ yolo_active == True and config['hitl']['yolo_active'] == True and config['hitl']['allow_yolo'] == True }}"
+
+      - id: an-admin-may-use-it-too
+        input: {config: *config, yolo: true, role: admin, role_known: true}
+        expect:
+          assert:
+            - "{{ config['hitl']['yolo_active'] == True }}"
+
+      - id: the-switch-off-is-not-active
+        input: {config: *config, yolo: false, role: user, role_known: true}
+        expect:
+          assert:
+            - "{{ config['hitl']['yolo_active'] == False }}"
+
+      - id: not-allowed-by-the-agent-is-not-active
+        input: {config: *config_not_allowed, yolo: true, role: user, role_known: true}
+        expect:
+          assert:
+            - "{{ config['hitl']['yolo_active'] == False }}"
+
+      - id: a-guest-is-never-in-yolo
+        input: {config: *config, yolo: true, role: guest, role_known: true}
+        expect:
+          assert:
+            - "{{ config['hitl']['yolo_active'] == False }}"
+
+      - id: a-denied-caller-is-never-in-yolo
+        input: {config: *config, yolo: true, role: denied, role_known: true}
+        expect:
+          assert:
+            - "{{ config['hitl']['yolo_active'] == False }}"
+
+      - id: an-unknown-role-fails-closed
+        input: {config: *config, yolo: true, role: user, role_known: false}
+        expect:
+          assert:
+            - "{{ config['hitl']['yolo_active'] == False }}"
+
+      # A reload replaces config; yolo_active is re-stamped and the rest kept.
+      - id: a-config-without-hitl-gets-it-off
+        input: {config: {limits: {turn_budget_sec: 110}}, yolo: true, role: user, role_known: true}
+        expect:
+          assert:
+            - "{{ config['hitl'] == {'yolo_active': False} and config['limits'] == {'turn_budget_sec': 110} }}"

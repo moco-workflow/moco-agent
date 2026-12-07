@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { getSession, HarnessCallError, sendTurn, submitFeedback, type FeedbackDetail } from '@/lib/agent-api';
+import { getSession, HarnessCallError, answerTimeoutSec, sendTurn, submitFeedback, type FeedbackDetail } from '@/lib/agent-api';
 import { mintTraceId, openProgressStream, type TurnProgress } from '@/lib/progress-stream';
 import { useAuth } from '@/lib/auth/auth-context';
 import { useAgent } from '@/lib/agent-context';
@@ -30,6 +30,14 @@ interface UseChatReturn {
   progress: TurnProgress | null;
   /** Ask again the question an answer replied to (after fixing the setup it named). */
   retry: (messageId: string) => Promise<void>;
+  /**
+   * Yolo mode (F81): the agent allows it (hitl.allow_yolo) and this caller may
+   * use it (no guest). The toggle renders only then.
+   */
+  allowYolo: boolean;
+  /** This conversation's yolo switch; sent with every turn while allowed. */
+  yolo: boolean;
+  setYolo: (on: boolean) => void;
 }
 
 /** What the user bubble says for a button reply. */
@@ -76,7 +84,11 @@ function mintMessageId(): string {
 
 export function useChat({ sessionId, onTurnComplete }: UseChatOptions): UseChatReturn {
   const { getAuthToken } = useAuth();
-  const { agentId } = useAgent();
+  const { agentId, agentConfig, readOnly } = useAgent();
+  const turnBudgetSec = (agentConfig?.config.limits as { turn_budget_sec?: number } | undefined)?.turn_budget_sec;
+  const allowYolo =
+    readOnly === false && (agentConfig?.config.hitl as { allow_yolo?: boolean } | undefined)?.allow_yolo === true;
+  const [yolo, setYolo] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [isHydrating, setIsHydrating] = useState(false);
@@ -90,6 +102,7 @@ export function useChat({ sessionId, onTurnComplete }: UseChatOptions): UseChatR
 
     async function hydrate() {
       setMessages([]);
+      setYolo(false);
       setIsHydrating(true);
       try {
         const token = await getAuthToken();
@@ -101,6 +114,7 @@ export function useChat({ sessionId, onTurnComplete }: UseChatOptions): UseChatR
             signal: controller.signal,
           });
           turns.push(...(result.turns ?? []));
+          if (n === 0 && !cancelled) setYolo(result.meta?.yolo === true);
           page = result.next_page;
         }
         if (!cancelled) setMessages(turnsToMessages(turns));
@@ -150,10 +164,19 @@ export function useChat({ sessionId, onTurnComplete }: UseChatOptions): UseChatR
         stream = progressStream;
         await progressStream.ready;
         const result = await sendTurn(
-          { agentId, sessionId, message: action ? '' : text, messageId: mintMessageId(), action },
+          {
+            agentId,
+            sessionId,
+            message: action ? '' : text,
+            messageId: mintMessageId(),
+            action,
+            // Every turn, so an entity that stopped on idle gets the switch back at once.
+            ...(allowYolo && { yolo }),
+          },
           token,
           undefined,
-          traceId
+          traceId,
+          answerTimeoutSec(turnBudgetSec)
         );
         const turn = result.turn ?? undefined;
         setMessages((prev) => [
@@ -190,7 +213,7 @@ export function useChat({ sessionId, onTurnComplete }: UseChatOptions): UseChatR
         setIsLoading(false);
       }
     },
-    [agentId, sessionId, getAuthToken, onTurnComplete]
+    [agentId, sessionId, getAuthToken, onTurnComplete, turnBudgetSec, allowYolo, yolo]
   );
 
   const sendMessage = useCallback((text: string) => runTurn(text), [runTurn]);
@@ -219,5 +242,5 @@ export function useChat({ sessionId, onTurnComplete }: UseChatOptions): UseChatR
     [messages, runTurn]
   );
 
-  return { messages, isLoading, isHydrating, sendMessage, respond, rate, progress, retry };
+  return { messages, isLoading, isHydrating, sendMessage, respond, rate, progress, retry, allowYolo, yolo, setYolo };
 }

@@ -1,0 +1,12 @@
+{
+    "wfspec_package_name": "moco-evolve",
+    "wfspec_package_version": "0.1.0",
+    "wfspec_description": "The moco-evolve toolkit (design §6.17.1, plan-19 4b): workflow tools that let an agent validate, test, publish and release moco workflows, as the calling user. Imported by a workflow tool provider into toolset moco-evolve.",
+    "share_to_all": true,
+    "sources": [
+        "src/**/*.yaml"
+    ],
+    "tests": [
+        "tests/**/*.test.yaml"
+    ]
+}

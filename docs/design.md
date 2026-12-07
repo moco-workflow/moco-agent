@@ -232,7 +232,9 @@ in `plan-00-overview.md` §6)
    (`typesafe.system_one`), not a chat completion. A self-contained turn makes no chat-model
    call before the agent loop runs.
 5. **Durable conversations**: resumable after any idle period, with bounded context.
-6. **Safe by construction**: extensions can tighten policy, never loosen it. Knowledge is
+6. **Safe by construction**: extensions can tighten policy, never loosen it. The one loosening
+   is yolo mode (§6.11.1), which an admin allows per agent and a user then switches on per
+   session; it lifts approvals, never a deny. Knowledge is
    citable, memory is not, and learned memory cannot reach other users without a human.
 
 **Non-goals (v1)**
@@ -284,7 +286,7 @@ Each of these is a constraint the design works around. Most were learned the har
 | P7 | `mode: detached` falls back to inline when a *file* is run. The CLI bundler only follows literal `workflow.ref` references. | Extensions are referenced by name and only resolve against **deployed** packages. Local development publishes to a dev stage and runs by name (§5.6); tests mock by `task_name` (§18). |
 | P8 | There is no approval primitive. HITL = persisted pending state + a later event. | One generic pending-action mechanism (§6.11). |
 | P9 | `claude_agent.query` runs on the `claude_agent` queue and has no session resumption. `moco_tools` excludes `builtin.state`, `shell`, `claude_agent`. | Claude-based profiles re-pass context through the prompt, and are gated on the agent worker being configured. |
-| P10 | The debug SSE feed (`GET /events/{trace_id}`) carries `data_log` events for `#`-suffixed variables when RabbitMQ is configured. | Optional progress channel (§11.4), never required. |
+| P10 | The debug SSE feed (`GET /events/{trace_id}`) carries `debug_data` events for `#`-suffixed variables when RabbitMQ is configured. | Optional progress channel (§11.4), never required. |
 | P11 | Secrets are short-lived. Activities take `*_secret_key` and resolve it themselves; `http.request` and `mcp.call_tool` instead take `encrypted_auth_token`, the still-encrypted, short-lived output of `builtin.secret.get`, which carries a static key or an acquired token alike (F49). | Config and definitions store secret *names*, never values. Long-lived entities never cache a secret. |
 | P12 | `typesafe.system_one` answers named `noul` (P(yes)), `choice` (label + per-label probability) and `score` (expected rubric level) questions about a text/JSON `state`. It **cannot generate text**. It runs on the base worker. Laya requires `instructions` on every question. The default timeout is 60s (cold CPU Laya). A malformed request (4xx) fails without retry. | Use it for every decision whose output is a label, a probability or a score. Anything that must *write* still needs a chat model. Only the Decision service calls it (§6.2.3). |
 | P13 | moco **schedules** (Temporal Schedules) run a deployed wfspec by name on a cron or interval, as the user who created the schedule; `builtin.schedule.*` manages them from a workflow (`create` with `if_exists`, `update` keeps the paused state). Each fire resolves the deployed version afresh. Until 2026-10-15 there was no scheduler. | Each offline job is one schedule, installed by `agent-schedules` at deploy (§6.16). No harness entity, timer or state row. |
@@ -1729,8 +1731,11 @@ per-call checks):
 | guest rule | deny for `side_effects ≠ none` | no |
 | `guard check_tool_call` (per call) | escalate to approve | no |
 | `tool.before` hook (per call) | block | no |
+| session yolo (`config.hitl.yolo_active`, per call, §6.11.1) | approve without asking | approve → run, force_approve and guard escalations included; never a `deny` |
 
-`deny` always wins. **Per-user preferences** (phase 3, `tool_pref:<name>` in `<uid>:agent.<id>`,
+`deny` always wins. Yolo is not a `tool-policy` layer: `effective_permission` stays what the
+table above gives, so the catalog and the Tools page show the real policy, and `tool-executor
+authorise` approves the call. **Per-user preferences** (phase 3, `tool_pref:<name>` in `<uid>:agent.<id>`,
 owned by `tool-policy`): a user may tighten any tool to approve or deny. `auto` loosens approve →
 auto only for a read-only tool (`side_effects` none/read) whose manifest itself asks approve and
 sets `allow_session_grant: true` (the author's consent to per-user auto), and that has no agent
@@ -1872,7 +1877,55 @@ They live in the `harness-builtin` toolset, which an agent opts into like any ot
   `workflow` tool goes through `builtin.execute_workflow` (or an equivalent MCP tool), running as
   the caller, and only when `auto` and credential-free, like the others.
 
-#### 6.9.13 Public interface summary
+#### 6.9.13 The moco platform as tools — `tool-platform`, toolset `moco-platform`
+
+Importing tools one by one (§6.9.4) does not reach a whole platform: ~240 activities plus every
+shared workflow would swamp the selector's word-overlap pre-filter (§6.9.8), and the activity
+allowlist (§6.9.3) keeps most of them out. So the platform is offered through **four built-in
+meta-tools** (`tool-catalog`, toolset `moco-platform`, all four `always_offer`): the model
+searches, reads a schema, then runs.
+
+| Tool | Does | Permission |
+| --- | --- | --- |
+| `moco_search` | ranks reachable activities and shared workflows by word overlap with `query` | none, auto |
+| `moco_describe` | one target's full input schema and side effects | none, auto |
+| `moco_run_activity` | runs `activity_type` with `input`, as the caller | **per target** |
+| `moco_run_workflow` | runs a shared `<package>/<workflow_name>` with `input`, `sync`, as the caller | **per target** |
+
+**Reach.** `tool-platform` owns the catalogs (read-only; no rows):
+
+- *Activities* by the agent's tier, `tools.platform.activity_access` (agent tier only, default
+  `standard`). `standard` is `tool-registry`'s allowlist. `extended` is every catalog activity
+  except `tool-registry`'s `activity_denylist` (deploy, secrets, state, schedules,
+  `builtin.execute_workflow`, `authz`, `shell`, `claude_agent`, `opencode_agent`). `full` is
+  everything; a denylisted type is then `force_approve` (always asks, never session-granted).
+  `full` is safe to offer because the platform authorizes deploy writes itself (P-3, in place)
+  and every call runs as the user. Side effects come from `activity_min_side_effects`, else
+  `external`.
+- *Workflows*: the newest version of each package **shared to all** on the stage (wfspec
+  `share_to_all` or a `'*'` target; `builtin.deploy.query.list_shared_workflows`), one entry
+  per wfspec in `manifest.workflows` (built by the server at publish, P-2), plus the packages
+  this agent built for the caller (`manifest.origin.agent_id`). Never `agent-harness*` (not tools)
+  or `moco-evolve` (publishing goes only through that toolset, §6.17.1). Side effects come from
+  the wfspec's `header.metadata.tool` declaration, else `external`.
+
+**Per-call permission.** For a run call `tool-executor` asks `tool-platform resolve` for the
+target before it authorises, re-checking reach (never trusting a search result), then takes
+the strictest of: the meta-tool's effective permission (§6.9.7: an admin override or a user
+preference on `moco_run_activity` tightens every target), the target's default (auto for
+none/read, approve otherwise or when `force_approve`), and a per-target override
+`tools.overrides['activity:<type>' | 'workflow:<ref>']`, which can only tighten. The run tools
+never allow a session grant (one grant would cover every target), guests never get them, the
+approval token binds the exact target and input (`args_hash`), and the target's input is passed
+as is (never rendered as a template). The audit record carries `target`. A target an admin
+wants on `auto` despite write/external effects is imported as its own tool (§6.9.4), where the
+usual rules apply.
+
+The platform still authorises every call: the call runs as the user, so deployment targeting,
+the P-3 deploy privileges and activity authz tags (`premium`, `internal`) apply on top. The UI
+sets the tier in Tools → Platform access.
+
+#### 6.9.14 Public interface summary
 
 | Sub-module | Modes |
 | --- | --- |
@@ -1881,6 +1934,7 @@ They live in the `harness-builtin` toolset, which an agent opts into like any ot
 | `tool-policy` | `resolve`, `grant`, `revoke` (phase 3: `set_pref`) |
 | `tool-selector` | (pure) select |
 | `tool-executor` | `call`, `dry_run`, `read_artifact` |
+| `tool-platform` | `search`, `describe`, `resolve` (§6.9.13) |
 | `tool-stats-rollup` | offline; `stats {name?}` read by `agent-admin` |
 
 ---
@@ -2080,6 +2134,34 @@ v3's `revising → awaiting` loop contradicted.
 | `expire` / `cancel` | … | — |
 | `list` | — | the user's open actions for this agent |
 
+#### 6.11.1 Yolo mode (F81)
+
+An admin can let a user run an agent's tools **without approvals** for one conversation.
+
+- **The gate** is `hitl.allow_yolo` (default false). It is agent tier only: the definition or
+  an admin's agent-tier row. It is on neither the user nor the session allowlist, and `agent-config
+  resolve` reads it from the defaults, the definition and the agent row only, so a user row never
+  opens it.
+- **The switch** is the session's. `agent-cli yolo: true|false` (absent keeps it) reaches
+  the entity in the `user_message` event, and the entity keeps it in `meta.yolo`.
+- **What the tools see** is `config.hitl.yolo_active`. `agent-config resolve` stamps it false
+  after every tier (it is in `agent_forbidden`), and `agent-session apply-yolo` sets it on each
+  message to `allow_yolo AND switch AND caller is user/admin` (a guest, a denied caller or an
+  unknown role fails closed). `config` already flows into the loop and `tool-executor`.
+- **What it approves.** `tool-executor authorise` approves every call that reaches it:
+  `approve` tools, `force_approve` platform targets and guard escalations. Everything decided
+  before that still holds: `deny`, hidden tools, invalid arguments, unavailable tools, limits,
+  the `tool.before` hook, cost limits, `check_input`, and `screen_content` on the output.
+  `ask_user` and job reviews (`plan_review`) are questions for the user, not approvals, so they
+  still stop the turn. An action that is already open is not auto-resolved.
+- **The record.** The approval is a synthetic token `yolo:<args_hash>` (pending id `yolo`), so an
+  async tool's job, which re-resolves config without `yolo_active`, re-validates it like any
+  token bound to those arguments. The audit record has `approved_by: <uid>` and
+  `auto_approved: yolo`.
+- **The UI** shows a YOLO toggle beside the input only where the agent allows it and the
+  caller is no guest. Turning it on asks for confirmation, a banner shows while it is on, and the
+  switch is sent with every turn.
+
 - `revise` on a `tool_call` is a reject with the feedback appended to the synthetic tool result,
   so the model can retry with different arguments.
 - `hitl` assigns the id; `resolve` returns `approval_token = <id>:<detail.args_hash>` for approve /
@@ -2145,7 +2227,7 @@ input (F55).
 
 **Delivery to the user.** Nothing pushes to the client (P4). A relayed result becomes a turn in
 the transcript. While `meta.jobs` holds a non-terminal job, the UI polls `agent-admin
-get_session`; the `progress#` debug feed (§11.4) is an optional faster path.
+get_session`; the `progress#` event stream (§11.4) is an optional faster path.
 
 ---
 
@@ -2367,13 +2449,13 @@ provider into toolset `moco-evolve`:
 
 | Tool | Wraps | side_effects | Default permission |
 | --- | --- | --- | --- |
-| `evolve.search_capabilities` | `builtin.activity.list_manifests` + `get_user_deployments` manifests, ranked by `llama_index.embed` similarity (§6.17.5) | read | auto |
+| ~~`evolve.search_capabilities`~~ | dropped: `moco_search` (§6.9.13, toolset `moco-platform`) covers activities and shared workflows; an embedding ranking (§6.17.5) can replace its word overlap later | — | — |
 | `evolve.read_package` | `builtin.deploy.package.get_files` | read | auto |
-| `evolve.validate` | `builtin.wfspec.validate` (platform P-1) | read | auto |
+| `evolve.validate` | `builtin.wfspec.validate` (platform P-1: structure, static rules, activity references) | read | auto |
 | `evolve.test` | `sys.run_test` (unit / integration suites as content) | read | auto |
 | `evolve.eval` | `eval-run` (§6.17.6) | read | auto |
 | `evolve.build` | the builder (`claude_agent.query`, devkit plugins), given `evolve.validate` / `evolve.test` as tools; async (`tool-job`) | write | approve |
-| `evolve.publish` | `sys.deploy.package.publish` (version bump; manifest from platform P-2); harness gates for `agent-harness*` targets (§6.17.4) | write | approve |
+| `evolve.publish` | `sys.deploy.package.publish` (version bump; `manifest.tools` / `.schedules` / `.workflows` built by the server, P-2; provenance `manifest.origin {agent_id, user_id, proposal_id}`), private to the caller; harness gates for `agent-harness*` targets (§6.17.4) | write | approve |
 | `evolve.release` | `sys.deploy.package.release` `deploy` / `add_targets` / `remove_targets` | write | approve |
 | `evolve.register` | `tool-provider update`: add to `import.include` and a toolset | write | approve |
 | `evolve.rollback` | re-target the previous version, `undeploy`, disable a tool | write | **auto** (tightens) |
@@ -2644,6 +2726,7 @@ Model calls: 1 classifier + 1 decision (only because of the pronoun) + 1 inferen
 | Context provider | add a block within the budget | displace required blocks |
 | Hook | observe; patch allowlisted fields; block where allowed | grant a permission; run longer than its timeout in a turn |
 | Guard check | annotate, redact, block, escalate | loosen |
+| Yolo mode (§6.11.1; admin-gated, per session) | approve calls without asking, escalations and force_approve included | lift a `deny`, a limit, argument validation, a hook block or a guest's restriction |
 | Custom router | pick among available profiles | pick an unavailable profile (re-validated) |
 
 ---
@@ -2693,8 +2776,8 @@ dropped context). `workflow_id` in the `agent-cli` output links to traceview. `m
 
 ### 11.4 Progress to the UI (optional)
 
-With RabbitMQ, the UI can open `GET /events/{trace_id}` before calling `agent-cli` in
-`debug_mode`. The session and the loop emit `progress#` at step boundaries. Best-effort only; the
+With RabbitMQ, the UI can open `GET /events/{trace_id}` before calling `agent-cli` with the same
+`trace_id` (streaming is always on; no `debug_mode`). The session and the loop emit `progress#` at step boundaries. Best-effort only; the
 answer still arrives through `wait_for`. As built (phase 3), each event is a small mapping with a
 `stage`:
 
@@ -2949,8 +3032,9 @@ harness.
 | M6 | idle-checkpoint continue-as-new with a queued message and an open pending summary | that nothing in memory is lost across the checkpoint |
 
 **Platform work this design wants** (not blocking v1): compare-and-set on `builtin.state.set_state` (P15); a server endpoint to signal a running
-workflow. Phase 4 needs P-1 … P-6 of `moco-core/docs/self-evolving-runtime.md` (P-1 runtime
-validate, P-2 server-side manifest extraction and P-3 deploy authorization block it). (`llama_index.index_texts` / `delete_docs` for raw text, which vector recall needed,
+workflow. Phase 4 builds on P-1 … P-6 of `moco-core/docs/self-evolving-runtime.md`: P-1 runtime
+validate, P-2 server-side manifest extraction and P-3 deploy authorization are in place
+(2026-12-03); P-4 (sandbox policy) gates `auto` publishing, P-5 and P-6 belong to phase 4e. (`llama_index.index_texts` / `delete_docs` for raw text, which vector recall needed,
 shipped in moco-core on 2026-10-16.)
 
 ## 20. Open questions

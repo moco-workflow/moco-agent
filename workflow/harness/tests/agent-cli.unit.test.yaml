@@ -32,6 +32,44 @@ test_groups:
             - "{{ aid == 'skeleton' }}"
             - "{{ problem is None }}"
 
+      # The answer wait: the caller's answer_timeout_sec, clamped to 30..280, default 120.
+      - id: the-answer-wait-is-the-callers-clamped
+        input: {agent_id: skeleton, message: "hi", question: null, session_id: s-1, message_id: m-1, answer_timeout_sec: 250}
+        expect:
+          assert:
+            - "{{ wait_sec == 250 }}"
+
+      - id: the-answer-wait-is-capped-under-the-proxy-timeout
+        input: {agent_id: skeleton, message: "hi", question: null, session_id: s-1, message_id: m-1, answer_timeout_sec: 900}
+        expect:
+          assert:
+            - "{{ wait_sec == 280 }}"
+
+      - id: the-answer-wait-defaults-to-120
+        input: {agent_id: skeleton, message: "hi", question: null, session_id: s-1, message_id: m-1, answer_timeout_sec: "soon"}
+        expect:
+          assert:
+            - "{{ wait_sec == 120 }}"
+
+      # Yolo (F81): only a bool is forwarded; absent or anything else keeps the session's switch.
+      - id: a-bool-yolo-is-forwarded
+        input: {agent_id: skeleton, message: "hi", question: null, session_id: s-1, message_id: m-1, yolo: true}
+        expect:
+          assert:
+            - "{{ yolo_flag == True and problem is None }}"
+
+      - id: yolo-false-is-forwarded-too
+        input: {agent_id: skeleton, message: "hi", question: null, session_id: s-1, message_id: m-1, yolo: false}
+        expect:
+          assert:
+            - "{{ yolo_flag == False }}"
+
+      - id: an-absent-or-non-bool-yolo-is-null
+        input: {agent_id: skeleton, message: "hi", question: null, session_id: s-1, message_id: m-1, yolo: "true"}
+        expect:
+          assert:
+            - "{{ yolo_flag is None }}"
+
       - id: question-is-an-alias-of-message
         input: {agent_id: null, message: null, question: "old client", session_id: null, message_id: null, default_agent_id: skeleton,
                 agent_id_pattern: "^[a-z][a-z0-9-]{1,31}$", session_id_pattern: "^[A-Za-z0-9_.-]{1,64}$"}
@@ -143,6 +181,7 @@ test_groups:
           client_workflow_id: "c"
           session_workflow_id: "agent-session-skeleton-u-s-1"
           answer_event: null
+          wait_sec: 120
         expect:
           assert:
             - "{{ cli_result['status'] == 'error' }}"

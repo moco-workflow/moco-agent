@@ -1,0 +1,112 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# EVOLVE.READ_PACKAGE — read a deployed package's files (design §6.17.1)
+# ================================================================================
+# The latest published version of a package (or a given one): its manifest and files, so an
+# agent can study or extend an existing workflow. The caller needs view_wfspec_source in the
+# package's namespace (sys.deploy.authorize).
+# ================================================================================
+
+header:
+  schema_version: 2.0.0
+  workflow_name: evolve.read_package
+  metadata:
+    tool:
+      name: evolve_read_package
+      description: >-
+        Read the source files of a published moco package (the latest version, or the given
+        version "1.2.3"): its manifest and every file as path -> text. Use it to study or extend
+        an existing workflow.
+      parameters:
+        type: object
+        properties:
+          package: {type: string, description: "The package name (its main wfspec's name)."}
+          version: {type: string, description: "major.minor.patch; omit for the latest."}
+          max_chars: {type: integer, description: "Truncate each file to this many characters (default 20000)."}
+        required: [package]
+      side_effects: read
+      timeout_sec: 60
+
+input:
+  package: ""
+  version:
+  max_chars: 20000
+
+context:
+  pkg_row: {}
+  file_rows: []
+  wfspec_row: {}
+
+output:
+  package: "{{ package }}"
+  namespace_id: "{{ wfspec_row.get('namespace_id') }}"
+  version: "{{ '%s.%s.%s' % (pkg_row.get('version_major'), pkg_row.get('version_minor'), pkg_row.get('version_patch')) if pkg_row else None }}"
+  manifest: "{{ pkg_row.get('manifest') }}"
+  files: >-
+    {{ {str(f.get('filename')): str(f.get('content') or '')[:max(100, int(max_chars or 20000))]
+        for f in sorted(file_rows, key=lambda f: int(f.get('file_order') or 0))} }}
+
+main:
+  tasks:
+    - task_name: plan
+      set:
+        - _v: "{{ [int(x) for x in str(version).split('.')] if version and re.match(r'^\\d+\\.\\d+\\.\\d+$', str(version)) else None }}"
+        - want: "{{ _v }}"
+
+    - task_name: read-wfspec
+      activity:
+        type: builtin.deploy.wfspec.get
+        input:
+          wfspec_name: "{{ package }}"
+      output:
+        set:
+          - wfspec_row: "{{ _ or {} }}"
+
+    - task_name: reject-unknown
+      raise:
+        if: "{{ not wfspec_row }}"
+        type: error
+        error_type: AbortError
+        message: "evolve.read_package: no package named '{{ package }}'"
+
+    - task_name: authorize
+      workflow:
+        ref: sys.deploy.authorize
+        mode: inline
+        input:
+          privilege: view_wfspec_source
+          namespace_id: "{{ wfspec_row.get('namespace_id') }}"
+
+    - task_name: read-latest
+      skip_if: "{{ want is not None }}"
+      activity:
+        type: builtin.deploy.query.get_latest_package
+        input:
+          namespace_id: "{{ wfspec_row.get('namespace_id') }}"
+          wfspec_name: "{{ package }}"
+      output:
+        set:
+          - pkg_row: "{{ _ or {} }}"
+
+    - task_name: read-version
+      skip_if: "{{ want is None }}"
+      activity:
+        type: builtin.deploy.package.get
+        input:
+          wfspec_name: "{{ package }}"
+          version_major: "{{ want[0] }}"
+          version_minor: "{{ want[1] }}"
+          version_patch: "{{ want[2] }}"
+      output:
+        set:
+          - pkg_row: "{{ _ or {} }}"
+
+    - task_name: read-files
+      skip_if: "{{ not (pkg_row.get('package_id') or pkg_row.get('id')) }}"
+      activity:
+        type: builtin.deploy.package.get_files
+        input:
+          package_id: "{{ pkg_row.get('package_id') or pkg_row.get('id') }}"
+      output:
+        set:
+          - file_rows: "{{ [f for f in (_ or []) if isinstance(f, dict)] }}"

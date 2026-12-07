@@ -7,13 +7,13 @@
 # the store is the truth (admins edit, disable and add cases, and consented 👎
 # exchanges become cases). Generated from eval/answers/answer-set.yaml, which
 # scripts/answer-eval.sh still reads: keep the two in step when the set grows.
-# `cases#literal`: a keyword is the literal "{{", which must not be evaluated.
+# `cases|literal`: a keyword is the literal "{{", which must not be evaluated.
 # ================================================================================
 header:
   schema_version: 2.0.0
   workflow_name: evals.moco-assistant
 context:
-  cases#literal:
+  cases|literal:
   - id: retries
     kind: answer
     q: How do I make an activity retry with exponential backoff?

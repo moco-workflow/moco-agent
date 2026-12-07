@@ -1,0 +1,124 @@
+test_type: integration-test
+
+# agent-config and yolo mode (F81, design §6.11): `hitl.allow_yolo` is the admin's
+# gate and lives at the agent tier only (definition or agent-tier row); a user or a
+# session cannot set it. `hitl.yolo_active` is computed per session by agent-session:
+# resolve stamps it false after every tier and validate keeps it out of every tier.
+# A separate suite: agent-config.test.yaml is at the YAML parser's alias limit.
+
+wfspec:
+  name: agent-config
+
+test_data:
+  registry: &registry
+    ok: true
+    data:
+      definition:
+        agent_id: skeleton
+        harness: ">=0.2"
+        profiles: [chat]
+        router: {default_profile: chat}
+        access: {admin_user_ids: [root]}
+      profiles:
+        chat: {name: chat, kind: loop, loop: {prompt: loop, tools: null}}
+      resolved_refs: {}
+      versions: {harness: "0.3.0", agent: "0.2.0"}
+  registry_forged: &registry_forged
+    ok: true
+    data:
+      definition:
+        agent_id: skeleton
+        harness: ">=0.2"
+        profiles: [chat]
+        router: {default_profile: chat}
+        access: {admin_user_ids: [root]}
+        hitl: {allow_yolo: true, yolo_active: true}
+      profiles:
+        chat: {name: chat, kind: loop, loop: {prompt: loop, tools: null}}
+      resolved_refs: {}
+      versions: {harness: "0.3.0", agent: "0.2.0"}
+  defaults: &defaults
+    version: "0.3.0"
+    defaults:
+      models: {inference: {provider: deepseek, model: deepseek-v4-pro}}
+      access: {denied_user_ids: [], guest_user_ids: [guest], admin_user_ids: [], guest_profiles: [chat], namespace_admins: false}
+      profiles: [chat]
+      hitl: {allow_yolo: false}
+    catalog: {providers: []}
+
+test_cases:
+
+  # ── resolve ─────────────────────────────────────────────────────────────
+  - id: yolo-is-off-by-default-and-never-active-from-resolve
+    input: {mode: resolve, agent_id: skeleton}
+    mocks: &mocks
+      - {step_name: load-registry, _: *registry}
+      - {step_name: load-defaults, _: *defaults}
+      - {step_name: read-agent-tier, _: null}
+      - {step_name: read-user-tier, _: null}
+    expect:
+      assert:
+        - "{{ data['config']['hitl'] == {'allow_yolo': False, 'yolo_active': False} }}"
+
+  - id: the-agent-tier-allows-yolo-but-a-stored-yolo-active-is-overwritten
+    input: {mode: resolve, agent_id: skeleton}
+    mocks:
+      - {step_name: load-registry, _: *registry}
+      - {step_name: load-defaults, _: *defaults}
+      - {step_name: read-agent-tier, _: {schema_version: 1, version: 2, sections: {hitl: {allow_yolo: true, yolo_active: true}}}}
+      - {step_name: read-user-tier, _: null}
+    expect:
+      assert:
+        - "{{ data['config']['hitl']['allow_yolo'] == True and data['config']['hitl']['yolo_active'] == False }}"
+
+  - id: a-definition-may-allow-yolo-but-not-switch-it-on
+    input: {mode: resolve, agent_id: skeleton}
+    mocks:
+      - {step_name: load-registry, _: *registry_forged}
+      - {step_name: load-defaults, _: *defaults}
+      - {step_name: read-agent-tier, _: null}
+      - {step_name: read-user-tier, _: null}
+    expect:
+      assert:
+        - "{{ data['config']['hitl']['allow_yolo'] == True and data['config']['hitl']['yolo_active'] == False }}"
+
+  # A user row cannot loosen: allow_yolo is not on the user allowlist.
+  - id: a-stored-user-row-does-not-allow-yolo
+    input: {mode: resolve, agent_id: skeleton}
+    mocks:
+      - {step_name: load-registry, _: *registry}
+      - {step_name: load-defaults, _: *defaults}
+      - {step_name: read-agent-tier, _: null}
+      - {step_name: read-user-tier, _: {schema_version: 1, version: 1, sections: {hitl: {allow_yolo: true}}}}
+    expect:
+      assert:
+        - "{{ data['config']['hitl']['allow_yolo'] == False }}"
+
+  # ── validate ────────────────────────────────────────────────────────────
+  - id: the-agent-tier-may-allow-yolo
+    input: {mode: validate, agent_id: skeleton, scope: agent, partial: {hitl: {allow_yolo: true}}}
+    mocks: *mocks
+    expect:
+      output:
+        - data: {valid: true, errors: []}
+
+  - id: the-agent-tier-cannot-switch-yolo-on
+    input: {mode: validate, agent_id: skeleton, scope: agent, partial: {hitl: {yolo_active: true}}}
+    mocks: *mocks
+    expect:
+      assert:
+        - "{{ [e['path'] for e in data['errors']] == ['$.hitl.yolo_active'] }}"
+
+  - id: a-user-cannot-allow-yolo
+    input: {mode: validate, agent_id: skeleton, scope: user, partial: {hitl: {allow_yolo: true}}}
+    mocks: *mocks
+    expect:
+      assert:
+        - "{{ [e['path'] for e in data['errors']] == ['$.hitl.allow_yolo'] }}"
+
+  - id: a-session-cannot-allow-yolo
+    input: {mode: validate, agent_id: skeleton, scope: session, partial: {hitl: {allow_yolo: true}}}
+    mocks: *mocks
+    expect:
+      assert:
+        - "{{ [e['path'] for e in data['errors']] == ['$.hitl.allow_yolo'] }}"

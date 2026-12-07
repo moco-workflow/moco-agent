@@ -280,9 +280,54 @@ function AgentSettings({ data }: { data: GetConfigResult }) {
   return (
     <>
       <AgentModels data={data} providers={providers} secretOptions={secretOptions} />
+      <YoloCard data={data} />
       <StoredOverridesCard data={data} />
       <PatchCard data={data} />
     </>
+  );
+}
+
+/**
+ * Yolo mode (F81, design §6.11.1): whether users may switch a conversation to run
+ * tool calls without approval. Agent tier only; a user never sets it.
+ */
+function YoloCard({ data }: { data: GetConfigResult }) {
+  const { busy, error, save } = useAgentConfig();
+  const allowed = (data.config.hitl as { allow_yolo?: boolean } | undefined)?.allow_yolo === true;
+  const toggle = () => {
+    if (
+      !allowed &&
+      !window.confirm(
+        'Allow YOLO mode for this agent?\n\nSigned-in users (not guests) can then let a conversation run ' +
+          'every tool call without approval, including writes and force-approve platform activities. ' +
+          'Denied tools and limits still apply.'
+      )
+    )
+      return;
+    void save('agent', { hitl: { allow_yolo: !allowed } }, 'yolo').catch(() => undefined);
+  };
+  return (
+    <SettingsCard
+      title="YOLO mode"
+      description="Let users switch a conversation to run tool calls without asking for approval. Denied tools, limits and guest restrictions still apply."
+    >
+      {error && <ErrorNote>{error}</ErrorNote>}
+      <div className="flex items-center justify-between gap-4">
+        <p className="text-sm text-gray-300">
+          {allowed ? 'Allowed: users see a YOLO toggle in the chat.' : 'Not allowed: every approval is asked.'}
+        </p>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={allowed}
+          disabled={busy !== null}
+          onClick={toggle}
+          className={allowed ? secondaryButton : primaryButton}
+        >
+          {busy === 'yolo' ? 'Saving…' : allowed ? 'Disallow' : 'Allow'}
+        </button>
+      </div>
+    </SettingsCard>
   );
 }
 

@@ -60,7 +60,7 @@ Owns no storage.
    major version. On `wait_for` timeout: `status: error` + `workflow_id` + `message_id`; the turn
    continues and appears in `get_session` later.
 3. **Async results (F12)**: while `job.status` is non-terminal the client polls `agent-admin
-   get_session`; `debug_mode` + `GET /events/{trace_id}` is the optional fast path.
+   get_session`; `GET /events/{trace_id}` (always streamed) is the optional fast path.
 4. **`agent-admin` dispatcher**: validate `op` against a literal table per area; resolve the
    definition once for `access` checks (admin ops need `access.admin_user_ids`).
 5. **Phase-1 areas**: agents (`list_agents`, `get_definition`, `validate_definition`); config

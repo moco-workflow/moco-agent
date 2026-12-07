@@ -43,11 +43,14 @@ context:
         model_name:
         embed_dim: 768
     router:
-      default_profile: chat
+      # react by default (2026-12-03): an ambiguous turn goes to the tool loop, which can
+      # search the docs (knowledge_search) AND search/run moco activities and shared
+      # workflows (moco-platform, design §6.9.13). Also what a degraded classifier picks.
+      default_profile: react
       classifier: true
       slash: {/rag: rag, /docs: rag, /tools: react, /claude: claude, /memory: memory, /build: builder}
     profiles: [chat, rag, react, memory, claude, builder]
-    toolsets: [harness-builtin]
+    toolsets: [harness-builtin, moco-platform]
     deployment: {claude_agent_worker: true}
     claude: {apikey_secret_key: MY_CLAUDE_APIKEY, max_turns: 12}
     builder: {apikey_secret_key: MY_CLAUDE_APIKEY, model: sonnet}
@@ -62,8 +65,11 @@ context:
       - {event: turn.committed, wfspec: hook.moco.trace, mode: async}
       - {event: session.retired, wfspec: hook.moco.trace, mode: async}
     profile_overrides:
+      react:
+        route_description: "Doing something or checking something live with moco: which activity or shared workflow can do a task, running an activity or workflow (S3, GitHub, Kubernetes, HTTP, SQL, Excel, ...), fetching current data, or any request that mixes a moco question with an action. Also anything unclear."
+        examples: ["which activity can list objects in an S3 bucket?", "run the weekly report workflow", "list the pods in the staging namespace", "is there a shared workflow that creates Jira tickets?", "get the latest runs of the build workflow on GitHub"]
       rag:
-        route_description: "A question about moco -- its workflow specs, activities, expressions, runtimes, state machines, deployment or CLI -- that the moco documentation could answer."
+        route_description: "A conceptual question about how moco works -- the wfspec DSL, expressions, runtimes, state machines, deployment or CLI usage -- that reading the moco documentation answers, with no action and no live data."
         examples: ["how do retries work?", "how do I call a child workflow?", "what does wait_for match_expression do?"]
         loop:
           decline_message: "I couldn't find that in the moco documentation ({searched}). Try rephrasing, or ask about a specific moco feature."

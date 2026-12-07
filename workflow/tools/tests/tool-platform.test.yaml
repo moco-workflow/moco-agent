@@ -1,0 +1,235 @@
+test_type: integration-test
+
+# tool-platform (design §6.9.13): the moco-platform toolset's catalogs. Activities by the
+# agent's tier (standard = allowlist, extended = all but the denylist, full = everything
+# where denylisted types force approval); workflows = packages shared to all
+# plus this agent's own builds, never agent-harness* / moco-evolve. tool-registry's
+# activity_rules runs for real (pure); the platform reads are mocked by task name.
+
+wfspec:
+  name: tool-platform
+
+test_data:
+  activities: &activities
+    hash: a1
+    activities:
+      - {type: builtin.now, description: "Get the current timestamp", hash: h0, schema_too_large: true, input_schema: null}
+      - {type: http.request, description: "Make an HTTP request", hash: h1, schema_too_large: true, input_schema: null}
+      - {type: s3.get_object, description: "Read one object from an S3 bucket", hash: h2, schema_too_large: true, input_schema: null}
+      - {type: shell.run, description: "Run a shell command", hash: h3, schema_too_large: true, input_schema: null, tags: [internal]}
+  s3_described: &s3_described
+    hash: a2
+    activities:
+      - type: s3.get_object
+        description: "Read one object from an S3 bucket"
+        hash: h2
+        schema_too_large: false
+        input_schema: {type: object, properties: {bucket: {type: string}, key: {type: string}}, required: [bucket, key]}
+  shared: &shared
+    - deployment_id: d1
+      namespace: team
+      wfspec_name: demo
+      package_id: "demo:1.0.0"
+      version_major: 1
+      version_minor: 0
+      version_patch: 0
+      manifest: {description: "Demo package", workflows: [{workflow_name: demo-echo, input: {type: object, properties: {message: {type: string}}}}, {workflow_name: demo-report, description: "Build the weekly report"}], tools: [{workflow_name: demo-echo, name: demo_echo, description: "Echo a message back.", parameters: {type: object, properties: {message: {type: string}}, required: [message]}, side_effects: none, mode: sync}]}
+    - deployment_id: d0
+      namespace: team
+      wfspec_name: demo
+      package_id: "demo:0.9.0"
+      version_major: 0
+      version_minor: 9
+      version_patch: 0
+      manifest: {description: "Old demo", workflows: [{workflow_name: demo-old}]}
+    - deployment_id: d2
+      namespace: harness
+      wfspec_name: agent-harness-tools
+      package_id: "agent-harness-tools:0.16.0"
+      version_major: 0
+      version_minor: 16
+      version_patch: 0
+      manifest: {workflows: [{workflow_name: tool-executor}]}
+    - deployment_id: d3
+      namespace: harness
+      wfspec_name: moco-evolve
+      package_id: "moco-evolve:0.1.0"
+      version_major: 0
+      version_minor: 1
+      version_patch: 0
+      manifest: {workflows: [{workflow_name: evolve.publish}]}
+    - deployment_id: d4
+      namespace: agents
+      wfspec_name: agent-moco-assistant
+      package_id: "agent-moco-assistant:1.8.0"
+      version_major: 1
+      version_minor: 8
+      version_patch: 0
+      manifest: {workflows: [{workflow_name: hook.moco.trace, description: "Trace demo report hooks"}]}
+  own: &own
+    - deployment_id: d9
+      namespace: team
+      wfspec_name: built-weather
+      package_id: "built-weather:0.1.0"
+      version_major: 0
+      version_minor: 1
+      version_patch: 0
+      manifest: {description: "Weather lookup", origin: {agent_id: ops}, workflows: [{workflow_name: built-weather}]}
+
+test_cases:
+  # ── search: tiers ──────────────────────────────────────────────────────
+  - id: standard-tier-sees-only-the-allowlist
+    input: {mode: search, agent_id: ops, query: "read s3 object http request", kind: activity, config: {}}
+    mocks:
+      - {step_name: list-activities, _: *activities}
+    expect:
+      assert:
+        - "{{ ok == True and data['tier'] == 'standard' and [r['name'] for r in data['results']] == ['http.request'] }}"
+        # s3 and shell exist but are outside the tier: named, never offered as results.
+        - "{{ data['outside_tier']['names'] == ['s3.get_object'] and 'Platform access' in data['outside_tier']['reason'] and 'hint' not in data }}"
+        - "{{ 'Not enabled for this agent' in data['text'] and 's3.get_object' in data['text'] and '{' not in data['text'] }}"
+        - "{{ data['results'][0]['side_effects'] == 'external' and data['results'][0]['needs_approval'] == True }}"
+
+  - id: extended-tier-sees-all-but-the-denylist
+    input: {mode: search, agent_id: ops, query: "read s3 object shell command", kind: activity, config: {tools: {platform: {activity_access: extended}}}}
+    mocks:
+      - {step_name: list-activities, _: *activities}
+    expect:
+      assert:
+        - "{{ ok == True and data['tier'] == 'extended' and [r['name'] for r in data['results']] == ['s3.get_object'] }}"
+        - "{{ data['results'][0]['side_effects'] == 'read' and data['results'][0]['needs_approval'] == False }}"
+
+  - id: extended-tier-names-a-denylisted-match-outside-the-tier
+    input: {mode: search, agent_id: ops, query: "shell command", kind: activity, config: {tools: {platform: {activity_access: extended}}}}
+    mocks:
+      - {step_name: list-activities, _: *activities}
+    expect:
+      assert:
+        - "{{ ok == True and data['tier'] == 'extended' and data['results'] == [] and data['tier_note'] is None }}"
+        - "{{ data['outside_tier']['names'] == ['shell.run'] }}"
+
+  - id: an-unknown-tier-acts-as-standard
+    input: {mode: search, agent_id: ops, query: "http request", kind: activity, config: {tools: {platform: {activity_access: everything}}}}
+    mocks:
+      - {step_name: list-activities, _: *activities}
+    expect:
+      assert:
+        - "{{ ok == True and data['tier'] == 'standard' and 'unknown activity_access' in data['tier_note'] }}"
+
+  - id: full-tier-reaches-denylisted-types-on-approve
+    input: {mode: search, agent_id: ops, query: "shell command", kind: activity, config: {tools: {platform: {activity_access: full}}}}
+    mocks:
+      - {step_name: list-activities, _: *activities}
+    expect:
+      assert:
+        - "{{ ok == True and data['tier'] == 'full' and [r['name'] for r in data['results']] == ['shell.run'] }}"
+        - "{{ data['results'][0]['needs_approval'] == True }}"
+
+  # ── search: workflows ──────────────────────────────────────────────────
+  - id: workflows-are-shared-latest-plus-own-builds-never-harness-or-evolve
+    input: {mode: search, agent_id: ops, query: "demo echo report weather tool executor publish old", kind: workflow, config: {}}
+    mocks:
+      - {step_name: list-shared, _: *shared}
+      - {step_name: list-own, _: *own}
+    expect:
+      assert:
+        - "{{ ok == True and sorted(r['name'] for r in data['results']) == ['built-weather/built-weather', 'demo/demo-echo', 'demo/demo-report'] }}"
+        # A declared tool's side effects; an undeclared workflow is external (approval).
+        - "{{ {r['name']: r['side_effects'] for r in data['results']} == {'built-weather/built-weather': 'external', 'demo/demo-echo': 'none', 'demo/demo-report': 'external'} }}"
+
+  - id: a-query-with-no-matchable-words-browses-everything
+    input: {mode: search, agent_id: ops, query: "list the shared workflows", kind: workflow, config: {}}
+    mocks:
+      - {step_name: list-shared, _: *shared}
+      - {step_name: list-own, _: *own}
+    expect:
+      assert:
+        - "{{ ok == True and data['browse'] == True and len(data['results']) == 3 }}"
+        - "{{ data['text'].startswith('Listing 3 of 3 reachable') and '- demo/demo-echo [workflow; side effects none]: Echo a message back.' in data['text'] }}"
+
+  - id: a-pre-p2-package-lists-its-declared-tools
+    input: {mode: search, agent_id: ops, query: "count words", kind: workflow, config: {}}
+    mocks:
+      - {step_name: list-shared, _: [{deployment_id: d5, namespace: team, wfspec_name: demo-tools, package_id: "demo-tools:0.1.1", version_major: 0, version_minor: 1, version_patch: 1, manifest: {description: "Demo tools", tools: [{workflow_name: demo-word-count, name: count_words, description: "Count the words in a text.", parameters: {type: object, properties: {text: {type: string}}}, side_effects: none}]}}]}
+      - {step_name: list-own, _: []}
+    expect:
+      assert:
+        - "{{ ok == True and [r['name'] for r in data['results']] == ['demo-tools/demo-word-count'] and data['results'][0]['side_effects'] == 'none' }}"
+
+  # ── describe ───────────────────────────────────────────────────────────
+  - id: describe-an-activity-returns-its-schema
+    input: {mode: describe, agent_id: ops, name: s3.get_object, config: {tools: {platform: {activity_access: extended}}}}
+    mocks:
+      - {step_name: list-activities, _: *s3_described}
+    expect:
+      assert:
+        - "{{ ok == True and data['kind'] == 'activity' and data['input_schema']['required'] == ['bucket', 'key'] }}"
+
+  - id: describe-a-workflow-prefers-its-tool-parameters
+    input: {mode: describe, agent_id: ops, name: demo/demo-echo, config: {}}
+    mocks:
+      - {step_name: list-shared, _: *shared}
+      - {step_name: list-own, _: []}
+    expect:
+      assert:
+        - "{{ ok == True and data['kind'] == 'workflow' and data['input_schema']['required'] == ['message'] and data['needs_approval'] == False }}"
+
+  - id: describe-an-unreachable-activity-is-not-found
+    input: {mode: describe, agent_id: ops, name: s3.get_object, config: {}}
+    mocks:
+      - {step_name: list-activities, _: *s3_described}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'not_found' and 'tier standard' in error['message'] }}"
+
+  # ── resolve ────────────────────────────────────────────────────────────
+  - id: resolve-an-activity-gives-binding-input-and-side-effects
+    input: {mode: resolve, agent_id: ops, tool: moco_run_activity, args: {activity_type: s3.get_object, input: {bucket: b, key: k}}, config: {tools: {platform: {activity_access: extended}}}}
+    mocks:
+      - {step_name: list-activities, _: *s3_described}
+    expect:
+      assert:
+        - "{{ ok == True and data['target'] == 'activity:s3.get_object' and data['side_effects'] == 'read' and data['force_approve'] == False }}"
+        - "{{ data['binding'] == {'activity': {'type': 's3.get_object', 'input_template': {}, 'merge_args': False}} and data['input'] == {'bucket': 'b', 'key': 'k'} }}"
+
+  - id: resolve-checks-required-input-keys
+    input: {mode: resolve, agent_id: ops, tool: moco_run_activity, args: {activity_type: s3.get_object, input: {bucket: b}}, config: {tools: {platform: {activity_access: extended}}}}
+    mocks:
+      - {step_name: list-activities, _: *s3_described}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'invalid_arguments' and 'key' in error['message'] }}"
+
+  - id: resolve-a-shared-workflow-binds-tool-run-workflow
+    input: {mode: resolve, agent_id: ops, tool: moco_run_workflow, args: {workflow: demo/demo-echo, input: {message: hi}}, config: {}}
+    mocks:
+      - {step_name: list-shared, _: *shared}
+      - {step_name: list-own, _: []}
+    expect:
+      assert:
+        - "{{ ok == True and data['target'] == 'workflow:demo/demo-echo' and data['side_effects'] == 'none' }}"
+        - "{{ data['binding']['wfspec']['name'] == 'tool.run-workflow' and data['binding']['wfspec']['workflow'] == {'ref': 'demo/demo-echo'} }}"
+
+  - id: resolve-refuses-harness-evolve-and-unshared-workflows
+    input: {mode: resolve, agent_id: ops, tool: moco_run_workflow, args: {workflow: moco-evolve/evolve.publish, input: {}}, config: {}}
+    mocks:
+      - {step_name: list-shared, _: *shared}
+      - {step_name: list-own, _: []}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'not_found' }}"
+
+  - id: resolve-refuses-an-old-version-only-workflow
+    input: {mode: resolve, agent_id: ops, tool: moco_run_workflow, args: {workflow: demo/demo-old, input: {}}, config: {}}
+    mocks:
+      - {step_name: list-shared, _: *shared}
+      - {step_name: list-own, _: []}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'not_found' }}"
+
+  - id: resolve-an-unknown-tool-is-invalid-input
+    input: {mode: resolve, agent_id: ops, tool: moco_search, args: {}, config: {}}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'invalid_input' }}"

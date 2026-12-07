@@ -169,6 +169,27 @@ test_groups:
           assert:
             - "{{ profile['name'] == 'chat' and budget_sec == 40 }}"
 
+      # A slow model: limits.profile_budget_sec extends the profile budget; the turn caps it.
+      - id: profile-budget-sec-extends-the-budget-within-the-turn
+        input:
+          config: {limits: {turn_budget_sec: 260, profile_budget_sec: 240}, router: {default_profile: chat}}
+          profiles: {chat: {name: chat, budget_sec: 40}, rag: {name: rag, budget_sec: 90}}
+          router_result: {route: rag}
+          turn_ctx: {message: "q", received_at: "{{ now().isoformat() }}"}
+        expect:
+          assert:
+            - "{{ 238 <= budget_sec <= 240 }}"
+
+      - id: profile-budget-sec-is-capped-by-the-turn-budget
+        input:
+          config: {limits: {turn_budget_sec: 110, profile_budget_sec: 240}, router: {default_profile: chat}}
+          profiles: {chat: {name: chat, budget_sec: 40}}
+          router_result: {route: chat}
+          turn_ctx: {message: "q", received_at: "{{ now().isoformat() }}"}
+        expect:
+          assert:
+            - "{{ 108 <= budget_sec <= 110 }}"
+
       # A message that waited in the buffer has spent some of the turn budget.
       - id: time-spent-waiting-shrinks-the-budget
         input:

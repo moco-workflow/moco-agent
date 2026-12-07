@@ -1,0 +1,172 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# EVOLVE.RELEASE — deploy, retarget or roll back a package version (design §6.17.1, §6.17.3)
+# ================================================================================
+# sys.deploy.package.release as the caller (P-3: deploy_wfspec in the package's namespace, and
+# share_wfspec for a '*' target, i.e. everyone):
+#   deploy           a version to a stage, targeted at users / groups ('*' = everyone)
+#   add_targets      widen a deployment (canary -> audience)
+#   remove_targets   narrow it
+#   undeploy         take a deployment down (roll back: the previous version serves again)
+#   list             the package's deployments (read), to find a deployment_id
+# ================================================================================
+
+header:
+  schema_version: 2.0.0
+  workflow_name: evolve.release
+  metadata:
+    tool:
+      name: evolve_release
+      description: >-
+        Release a published moco package: operation deploy (a version to a stage and targets),
+        add_targets / remove_targets on a deployment, undeploy a deployment (rollback), or list
+        the package's deployments. Targets are user ids or group ids; '*' means everyone and
+        needs the share privilege.
+      parameters:
+        type: object
+        properties:
+          operation: {type: string, enum: [deploy, add_targets, remove_targets, undeploy, list]}
+          package: {type: string, description: "The package name."}
+          version: {type: string, description: "major.minor.patch, for deploy; omit for the latest."}
+          stage_id: {type: string, description: "For deploy: dev (default), beta, prod, ..."}
+          deployment_id: {type: string, description: "For add_targets, remove_targets, undeploy."}
+          target_user_ids: {type: array, description: "User ids, or ['*'] for everyone."}
+          target_group_ids: {type: array, description: "Group ids."}
+        required: [operation, package]
+      side_effects: write
+      timeout_sec: 120
+
+input:
+  operation: list
+  package: ""
+  version:
+  stage_id: dev
+  deployment_id:
+  target_user_ids: []
+  target_group_ids: []
+
+context:
+  valid_operations: ["deploy", "add_targets", "remove_targets", "undeploy", "list"]
+  wfspec_row: {}
+  pkg_row: {}
+  deployments: []
+  versions: []
+  result:
+
+output:
+  operation: "{{ operation }}"
+  package: "{{ package }}"
+  result: "{{ result }}"
+  deployments: "{{ deployments }}"
+
+main:
+  tasks:
+    - task_name: check-input
+      set:
+        - _v: "{{ [int(x) for x in str(version).split('.')] if version and re.match(r'^\\d+\\.\\d+\\.\\d+$', str(version)) else None }}"
+        - want: "{{ _v }}"
+        - problem: >-
+            {{ 'operation must be one of ' + ', '.join(valid_operations) if operation not in valid_operations else
+               'package is required' if not package else
+               'version must be major.minor.patch' if version and _v is None else
+               'deployment_id is required for ' + operation if operation in ['add_targets', 'remove_targets', 'undeploy'] and not deployment_id else
+               'targets are required for ' + operation if operation in ['add_targets', 'remove_targets'] and not (target_user_ids or target_group_ids) else None }}
+
+    - task_name: reject-bad-input
+      raise:
+        if: "{{ problem is not None }}"
+        type: error
+        error_type: AbortError
+        message: "evolve.release: {{ problem }}"
+
+    - task_name: read-wfspec
+      activity:
+        type: builtin.deploy.wfspec.get
+        input:
+          wfspec_name: "{{ package }}"
+      output:
+        set:
+          - wfspec_row: "{{ _ or {} }}"
+
+    - task_name: reject-unknown
+      raise:
+        if: "{{ not wfspec_row }}"
+        type: error
+        error_type: AbortError
+        message: "evolve.release: no package named '{{ package }}'"
+
+    - task_name: read-latest
+      skip_if: "{{ operation != 'deploy' or want is not None }}"
+      activity:
+        type: builtin.deploy.query.get_latest_package
+        input:
+          namespace_id: "{{ wfspec_row.get('namespace_id') }}"
+          wfspec_name: "{{ package }}"
+      output:
+        set:
+          - pkg_row: "{{ dict(_ or {}, id=(_ or {}).get('package_id')) }}"
+
+    - task_name: read-version
+      skip_if: "{{ operation != 'deploy' or want is None }}"
+      activity:
+        type: builtin.deploy.package.get
+        input:
+          wfspec_name: "{{ package }}"
+          version_major: "{{ want[0] }}"
+          version_minor: "{{ want[1] }}"
+          version_patch: "{{ want[2] }}"
+      output:
+        set:
+          - pkg_row: "{{ _ or {} }}"
+
+    - task_name: reject-no-version
+      raise:
+        if: "{{ operation == 'deploy' and not pkg_row.get('id') }}"
+        type: error
+        error_type: AbortError
+        message: "evolve.release: no published version {{ version or '(latest)' }} of {{ package }}"
+
+    - task_name: release
+      skip_if: "{{ operation == 'list' }}"
+      workflow:
+        ref: sys.deploy.package.release
+        mode: sync
+        input:
+          operator: "{{ operation }}"
+          package_id: "{{ pkg_row.get('id') }}"
+          stage_id: "{{ stage_id or 'dev' }}"
+          deployment_id: "{{ deployment_id }}"
+          target_user_ids: "{{ target_user_ids or [] }}"
+          target_group_ids: "{{ target_group_ids or [] }}"
+        options:
+          retry_policy: {timeout_sec: 110, max_attempts: 1}
+      output:
+        set:
+          - result: "{{ _ }}"
+
+    - task_name: list-versions
+      skip_if: "{{ operation != 'list' }}"
+      activity:
+        type: builtin.deploy.query.get_wfspec_versions
+        input:
+          wfspec_name: "{{ package }}"
+      output:
+        set:
+          - versions: "{{ [v for v in (_ or []) if isinstance(v, dict) and v.get('package_id')][-10:] }}"
+
+    - task_name: list-deployments
+      skip_if: "{{ operation != 'list' or not versions }}"
+      loop:
+        in: "{{ versions }}"
+        foreach: ver
+        do:
+          task_name: list-version-deployments
+          activity:
+            type: builtin.deploy.deployment.list
+            input:
+              package_id: "{{ ver['package_id'] }}"
+      output:
+        set:
+          - deployments: >-
+              {{ [dict(d, version='%s.%s.%s' % (v.get('version_major'), v.get('version_minor'), v.get('version_patch')))
+                  for v, ds in zip(versions, _ or []) for d in (ds or []) if isinstance(d, dict)] }}

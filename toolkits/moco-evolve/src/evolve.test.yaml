@@ -1,0 +1,72 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# EVOLVE.TEST — run a test suite against wfspec files (design §6.17.1)
+# ================================================================================
+# sys.run_test with the suite and the package files as content, as `moco test` sends them: an
+# integration suite gets every src file, a unit suite the one wfspec it names (plus the rest,
+# so its inline children resolve). Activities the suite does not mock RUN FOR REAL, as the
+# caller: hence side effects `external` (the default permission asks for approval).
+# ================================================================================
+
+header:
+  schema_version: 2.0.0
+  workflow_name: evolve.test
+  metadata:
+    tool:
+      name: evolve_test
+      description: >-
+        Run a moco test suite (the parsed *.test.yaml as an object: test_type, wfspec.name,
+        test_cases or test_groups, mocks) against wfspec files given as path -> text. Mock every
+        activity that must not really run. Returns the pass/fail result per case.
+      parameters:
+        type: object
+        properties:
+          test_suite: {type: object, description: "The test suite object: {test_type: unit-test|integration-test, wfspec: {name}, test_cases: [...] or test_groups: [...]}"}
+          files: {type: object, description: "path -> YAML text of the package's wfspecs."}
+          tests_to_run: {type: array, description: "Optional ids of the cases to run."}
+        required: [test_suite, files]
+      side_effects: external
+      timeout_sec: 300
+
+input:
+  test_suite: {}
+  files: {}
+  tests_to_run: []
+
+context:
+  result:
+
+output:
+  result: "{{ result }}"
+
+main:
+  tasks:
+    - task_name: check
+      set:
+        - _suite: "{{ test_suite if isinstance(test_suite, dict) else {} }}"
+        - _texts: "{{ [str(v) for k, v in sorted((files or {}).items()) if str(k).lower().endswith(('.yaml', '.yml')) and not str(k).lower().endswith(('.test.yaml', '.test.yml'))] }}"
+        - problem: >-
+            {{ 'test_suite.test_type must be unit-test or integration-test' if _suite.get('test_type') not in ['unit-test', 'integration-test'] else
+               'test_suite.wfspec.name is required' if not ((_suite.get('wfspec') or {}).get('name')) else
+               'files must hold at least one wfspec' if not _texts else None }}
+        - suite: "{{ dict(_suite, wfspec=dict(_suite.get('wfspec') or {}, content=_texts)) }}"
+
+    - task_name: reject-bad-input
+      raise:
+        if: "{{ problem is not None }}"
+        type: error
+        error_type: AbortError
+        message: "evolve.test: {{ problem }}"
+
+    - task_name: run-tests
+      workflow:
+        ref: sys.run_test
+        mode: sync
+        input:
+          test_suite: "{{ suite }}"
+          tests_to_run: "{{ tests_to_run or [] }}"
+        options:
+          retry_policy: {timeout_sec: 280, max_attempts: 1}
+      output:
+        set:
+          - result: "{{ _ }}"

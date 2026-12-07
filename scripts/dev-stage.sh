@@ -10,12 +10,14 @@
 #   scripts/dev-stage.sh skeleton        # one agent package: skeleton | measure |
 #                                        #   moco-assistant | ops-assistant
 #   scripts/dev-stage.sh demo-tools      # demo workflow tools (header.metadata.tool)
+#   scripts/dev-stage.sh moco-evolve     # the moco-evolve toolkit (validate/test/publish/release tools)
 #   scripts/dev-stage.sh chat "hello"    # one turn on a throwaway session
 #   scripts/dev-stage.sh chat "hello" my-session-1
 #   scripts/dev-stage.sh seed ops-assistant   # install an agent's tool manifests
 #   MOCO_AGENT=ops-assistant scripts/dev-stage.sh chat "list pods"
 #
-# Env: MOCO_STAGE (default dev), MOCO_USER_ID (default: $USER).
+# Env: MOCO_STAGE (default dev), MOCO_USER_ID (default: $USER), MOCO_ANSWER_TIMEOUT (chat:
+# agent-cli's wait for the answer, 30..280 s, default 120).
 #
 # A package version can be published once: bump wfspec_package_version in the
 # package's moco.json before publishing again (DSL v2 wfspecs carry no version of
@@ -41,6 +43,7 @@ declare -A DIRS=(
   [moco-assistant]="$ROOT/agents/moco-assistant"
   [ops-assistant]="$ROOT/agents/ops-assistant"
   [demo-tools]="$ROOT/eval/demo-tools"
+  [moco-evolve]="$ROOT/toolkits/moco-evolve"
 )
 
 pkg_id() {  # <dir> -> name:version from moco.json
@@ -103,7 +106,7 @@ case "${1:-all}" in
     shift
     publish_harness "$@"
     ;;
-  skeleton|measure|moco-assistant|demo-tools)
+  skeleton|measure|moco-assistant|demo-tools|moco-evolve)
     publish_and_deploy "${DIRS[$1]}"
     ;;
   ops-assistant)
@@ -119,11 +122,12 @@ case "${1:-all}" in
 import json,sys; d={"message":sys.argv[1]}
 if len(sys.argv) > 2 and sys.argv[2]: d["session_id"]=sys.argv[2]
 if len(sys.argv) > 3 and sys.argv[3]: d["agent_id"]=sys.argv[3]
-print(json.dumps(d))' "$msg" "${3:-}" "${MOCO_AGENT:-}")"
+if len(sys.argv) > 4 and sys.argv[4]: d["answer_timeout_sec"]=int(sys.argv[4])
+print(json.dumps(d))' "$msg" "${3:-}" "${MOCO_AGENT:-}" "${MOCO_ANSWER_TIMEOUT:-}")"
     moco run agent-harness/agent-cli --tier "$STAGE" --debug -i "$input"
     ;;
   *)
-    echo "unknown command: $1 (all | harness | skeleton | measure | moco-assistant | ops-assistant | seed | chat)" >&2
+    echo "unknown command: $1 (all | harness | skeleton | measure | moco-assistant | ops-assistant | demo-tools | moco-evolve | seed | chat)" >&2
     exit 2
     ;;
 esac

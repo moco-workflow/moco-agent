@@ -44,6 +44,7 @@ Tools are grouped into **toolsets** (§6.9.6). Agents reference toolsets, never 
 | MCP providers | whatever an admin imports from a server, named as the server names them | any agent whose toolsets include them |
 | Activity providers | moco activities an admin imports (`http.request`, `sql.query`, ...: only those on the registry allowlist), named `<type>` with `.` as `_` (`sql_query`) | any agent whose toolsets include them (suggested toolset `moco-activities`) |
 | Workflow providers | deployed workflows that declare `header.metadata.tool`, named by their declared tool name | any agent whose toolsets include them (suggested toolset `moco-workflows`) |
+| `moco-platform` | `moco_search`, `moco_describe` (auto); `moco_run_activity`, `moco_run_workflow` (permission per target: auto for none/read, approval otherwise) | any agent whose admin enables it. It reaches moco activities by the agent's tier (Tools → Platform access: `standard` = the allowlist, `extended` = all but deploy/secret/state/schedule/shell/coding agents, `full` = everything with platform deploy authorization) and every workflow **shared to all** on the stage, with no import step (design §6.9.13) |
 
 The built-in tools live in `workflow/tools/src/tool-catalog.yaml` and are not stored as rows.
 The ops-assistant tools come from `agents/ops-assistant/src/tools.ops-assistant.yaml`, which
@@ -108,6 +109,24 @@ The ops-assistant tools come from `agents/ops-assistant/src/tools.ops-assistant.
 3. **Optionally,** a profile can narrow the toolsets (`loop.tools.toolsets`), and
    `profile_overrides` can change `max_selected` or turn on `async_tools`.
 
+## The moco-platform toolset (design §6.9.13)
+
+Instead of importing tools one by one, enable `moco-platform` (Tools → Agent toolsets) and pick
+a tier (Tools → Platform access). The model then searches (`moco_search`), reads a schema
+(`moco_describe`) and runs (`moco_run_activity`, `moco_run_workflow`) any reachable activity or
+shared workflow, as the chatting user.
+
+- A run call's permission is decided per call from the **target**: auto for none/read side
+  effects, approval otherwise. `tools.overrides['activity:<type>']` or
+  `['workflow:<package>/<workflow_name>']` can tighten one target (approve or deny), never loosen.
+  An override on `moco_run_activity` itself tightens every target.
+- The run tools never offer "Approve for this session", and guests never get them.
+- A workflow's side effects come from its `header.metadata.tool` declaration. A shared workflow
+  that declares none counts as `external`, so it asks for approval.
+- `full` reaches deploy, secrets, state, schedules, shell and the coding agents too; those
+  always ask for approval and never offer a session grant. The platform's own deploy
+  authorization (P-3) still applies to every call, which runs as the user.
+
 ## How to control tools
 
 A tool's effective permission is the strictest of these layers, and `deny` always wins:
@@ -121,6 +140,14 @@ A tool's effective permission is the strictest of these layers, and `deny` alway
 | Session grant (`tool_grant:<sid>:<name>`) | the user, via "Approve for this session" | only if `allow_session_grant: true` |
 | Guest rule | built in | guests get only tools with no side effects |
 | `guard check_tool_call` and `tool.before` hook | admin (agent config) or an extension | per call: escalate to approval, or block |
+
+**Yolo mode (F81, design §6.11.1)** is not a layer: it decides whether an approval is *asked*,
+not what the permission is. An admin allows it per agent with `hitl.allow_yolo: true` at the
+agent tier. A signed-in non-guest user then switches it on for one conversation with the
+**YOLO** toggle beside the chat input (or `agent-cli yolo: true`). After that, every tool call
+that would ask for approval, including `force_approve` platform targets and guard escalations,
+runs without asking, and the audit records `auto_approved: yolo`. `deny`, limits, argument
+checks, `tool.before` blocks and output screening still apply.
 
 Other controls:
 

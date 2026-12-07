@@ -3,7 +3,7 @@
 # AGENT-CLI — the synchronous chat entry point (design §6.15.1)
 # ================================================================================
 #
-#   in   {agent_id?, message | question, session_id?, message_id?, eval_run?}
+#   in   {agent_id?, message | question, session_id?, message_id?, eval_run?, action?, yolo?}
 #   out  {answer, sources, session_id, message_id, turn, workflow_id, route,
 #         status: ok|declined|needs_approval|async_started|error|clarify|busy,
 #         pending_action, clarify, job, setup}
@@ -21,7 +21,7 @@
 #   recognisable.
 # - `sent_at` stamps the message: the session uses it to enforce queue depth
 #   (see agent-session's header).
-# - On a 120s timeout the turn goes on in the entity; the caller gets
+# - On a timeout (answer_timeout_sec, default 120 s) the turn goes on in the entity; the caller gets
 #   `status: error` with the workflow_id and message_id, and the answer appears in
 #   the transcript later.
 #
@@ -33,14 +33,19 @@
 #
 # PROGRESS (design §11.4): the message asks for progress, and the session (and its
 # loop) send `agent_answer` events with kind: progress before the answer. Each is
-# logged here as `progress#`, so it reaches the debug feed of THIS run's trace -- a UI
+# logged here as `progress#`, so it reaches the event stream of THIS run's trace -- a UI
 # opens /api/workflow/events/<trace_id> before the call and passes the same trace_id
-# with debug_mode. (The entity's own progress# go to the trace of the turn that started
-# it.) The wait is a loop: progress events until the real answer, within 120 s.
+# (streaming is always on, no debug_mode needed). (The entity's own progress# go to the trace of the turn that started
+# it.) The wait is a loop: progress events until the real answer, within answer_timeout_sec.
 #
 # PHASE 1 (plan-16 steps 1-2): `action` (a UI reply to a pending action, routed by
 # the session's pending_reply fast path) and the old-UI fields `sources_urls` and
 # `question_count`. `overrides` (session_overrides) is phase 2.
+#
+# YOLO (F81): `yolo: true|false` switches the session's yolo mode; absent leaves it as
+# it is. It takes effect only where the agent's hitl.allow_yolo is on and the caller is
+# a signed-in non-guest (agent-session apply-yolo); then every tool call that is not
+# denied runs without asking. A UI sends its toggle on every turn.
 # ================================================================================
 
 header:
@@ -54,8 +59,12 @@ context:
   session_id_pattern: "^[A-Za-z0-9_.-]{1,64}$"
   answer_event:
   cli_result: {}
-  # The whole wait for this message's answer (progress events do not extend it).
-  answer_timeout_sec: 120
+  # The whole wait for this message's answer (progress events do not extend it): the
+  # caller's `answer_timeout_sec`, clamped to [min, max]. The max stays under the 300 s
+  # that nginx (proxy_read_timeout) and the CLI's MCP client allow one request.
+  default_answer_timeout_sec: 120
+  min_answer_timeout_sec: 30
+  max_answer_timeout_sec: 280
   max_progress_events: 40
   wait_until:
   got_event:
@@ -73,6 +82,12 @@ input:
   # With an action the message may be empty (the router's pending_reply fast path).
   action:
   eval_run: false
+  # Yolo mode (F81): true | false sets the session's switch, absent keeps it.
+  yolo:
+  # How long to wait for the answer (default 120 s, 30..280). A client that raised the
+  # agent's limits.turn_budget_sec passes about that plus 10 s, and waits a little longer
+  # itself (the UI does).
+  answer_timeout_sec:
 
 output: '{{ cli_result }}'
 
@@ -87,6 +102,12 @@ main:
         - throwaway#: "{{ not session_id }}"
         - sid: "{{ str(session_id).strip() if session_id else 'cli-' + str(uuid4()).replace('-', '')[:12] }}"
         - mid: "{{ str(message_id).strip() if message_id else 'm-' + str(uuid4()).replace('-', '')[:16] }}"
+        # Yolo (F81): only a real bool reaches the session; anything else keeps its switch.
+        - yolo_flag#: "{{ yolo if isinstance(yolo, bool) else None }}"
+        - wait_sec#: >-
+            {{ max(min_answer_timeout_sec, min(max_answer_timeout_sec, int(answer_timeout_sec)))
+               if isinstance(answer_timeout_sec, (int, float)) and not isinstance(answer_timeout_sec, bool)
+               else default_answer_timeout_sec }}
         # Both ids go into a workflow id. Checked here, before anything is
         # started -- session-store checks them again as the owner.
         - problem#: >-
@@ -111,6 +132,7 @@ main:
           message_id: "{{ mid }}"
           caller_workflow_id: "{{ client_workflow_id }}"
           action: "{{ action if isinstance(action, dict) else None }}"
+          yolo: "{{ yolo_flag }}"
           progress: true
           sent_at: "{{ now().isoformat() }}"
         entity_workflow:
@@ -124,7 +146,7 @@ main:
 
     - task_name: start-wait
       set:
-        - wait_until: "{{ (now() + dt.timedelta(seconds=answer_timeout_sec)).isoformat() }}"
+        - wait_until: "{{ (now() + dt.timedelta(seconds=wait_sec)).isoformat() }}"
 
     # Progress events first, then the answer: at most max_progress_events + 1 waits.
     - task_name: await-answer
@@ -169,7 +191,7 @@ main:
             answer: >-
               {{ _a.get('answer', '') if _a else
                  ('Invalid request: ' + problem) if problem else
-                 'No answer within 120s. The turn is still running; it will appear in the conversation.' }}
+                 'No answer within ' + str(wait_sec) + 's. The turn is still running; it will appear in the conversation.' }}
             sources: "{{ _a.get('sources') or [] }}"
             session_id: "{{ sid }}"
             message_id: "{{ mid }}"

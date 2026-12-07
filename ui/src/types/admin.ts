@@ -313,6 +313,8 @@ export interface SessionSummary {
   turn_count: number;
   last_route?: string | null;
   throwaway?: boolean;
+  /** The session's yolo switch (F81), as of its last committed turn. */
+  yolo?: boolean;
   created_at: string;
   updated_at: string;
 }

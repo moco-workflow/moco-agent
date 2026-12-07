@@ -21,7 +21,8 @@
 #   members        toolsets: [name, ...]                     {toolsets: {name: {found, members,
 #                                                              always_offer}}, tools: [manifest]}
 #   activity_rules —                                         {allowlist, min_side_effects,
-#                                                              default_min_side_effects}
+#                                                              default_min_side_effects,
+#                                                              denylist, tiers}
 #
 # ACTIVITY TOOLS are held to two literals here, the authority for both:
 #   activity_allowlist        which activity types may be bound at all
@@ -150,7 +151,42 @@ context:
     llama_index.delete_docs: write
     llama_index.drop_table: write
     typesafe.system_one: external
+    # Read-only types reachable through the moco-platform toolset's tiers (§6.9.13). Anything
+    # unlisted stays `external`, so it asks for approval until classified here.
+    builtin.now: none
+    builtin.delay: none
+    builtin.activity.list_manifests: none
+    builtin.wfspec.validate: none
+    builtin.deploy.query.list_shared_workflows: read
+    llama_index.embed: read
+    k8s.logs: read
+    k8s.wait: read
+    excel.read: read
+    excel.find: read
+    excel.inspect: read
+    excel.convert: write
+    excel.create: write
+    excel.edit: write
+    s3.list_buckets: read
+    s3.list_objects: read
+    s3.get_object: read
+    s3.head_object: read
+    github.get_repo: read
+    github.get_file: read
+    github.get_issue: read
+    github.get_pull: read
+    github.list_issues: read
+    github.list_pulls: read
+    github.get_workflow_runs: read
+    github.search: read
   default_min_side_effects: external
+  # The moco-platform toolset's activity tiers (§6.9.13; config tools.platform.activity_access,
+  # agent tier): standard = activity_allowlist; extended = every catalog activity except this
+  # denylist; full = everything, a denylisted type always asking for approval (the platform
+  # authorizes deploy writes itself, P-3). Same entry syntax as the allowlist.
+  activity_denylist: ["builtin.deploy.", "builtin.secret.", "builtin.state.", "builtin.schedule.",
+                      "builtin.execute_workflow", "authz.", "shell.", "claude_agent.", "opencode_agent."]
+  activity_tiers: ["standard", "extended", "full"]
   side_effect_values: ["none", "read", "write", "external"]
   permission_values: ["auto", "approve", "deny"]
   credential_modes: ["none", "service", "user"]
@@ -246,7 +282,8 @@ main:
         - ok: true
         - data: >-
             {{ {'allowlist': activity_allowlist, 'min_side_effects': activity_min_side_effects,
-                'default_min_side_effects': default_min_side_effects} }}
+                'default_min_side_effects': default_min_side_effects,
+                'denylist': activity_denylist, 'tiers': activity_tiers} }}
 
     # ══════════════════════════════════════════════════════════════════════
     # READS — list, list_toolsets, members. Keys per scope, then one read per

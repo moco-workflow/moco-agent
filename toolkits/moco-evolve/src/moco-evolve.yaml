@@ -1,0 +1,39 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# MOCO-EVOLVE — the toolkit package's main wfspec (design §6.17.1, plan-19 4b)
+# ================================================================================
+# Workflow tools (header.metadata.tool) over the platform operations that change what moco can
+# do, so an agent extends itself by building workflows:
+#
+#   tool                 wraps                                   side effects
+#   ──────────────────── ─────────────────────────────────────── ────────────
+#   evolve.validate      builtin.wfspec.validate (P-1)            none
+#   evolve.read_package  wfspec.get + get_latest_package + files  read
+#   evolve.test          sys.run_test (unmocked activities run!)  external
+#   evolve.publish       sys.deploy.wfspec + sys.deploy.package   write
+#                        .publish (P-2 manifest, P-3 privilege)
+#   evolve.release       sys.deploy.package.release (deploy,      write
+#                        add/remove targets, undeploy = rollback)
+#
+# Every tool runs as the CALLING user (tool.run-workflow): the platform's P-3 checks decide
+# where that user may publish or deploy. An admin enables the toolset per agent by importing
+# this package with a `workflow` tool provider (UI Tools → Providers, toolset moco-evolve);
+# its write tools then default to approve. Not an agent-harness* package, because
+# tool.run-workflow refuses those as targets, and the moco-platform toolset refuses this one:
+# publishing goes only through this toolset.
+#
+# The harness fills `caller_agent_id` (tool.run-workflow), recorded by evolve.publish as the
+# package's provenance (manifest.origin), which is how moco_search lists an agent's own builds.
+# ================================================================================
+
+header:
+  schema_version: 2.0.0
+  workflow_name: moco-evolve
+
+output:
+  tools: ["evolve.validate", "evolve.read_package", "evolve.test", "evolve.publish", "evolve.release"]
+
+main:
+  task_name: noop
+  set:
+    - _loaded: true

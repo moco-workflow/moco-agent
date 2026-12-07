@@ -30,6 +30,11 @@
 #                args_hash -- the hash of THESE arguments, so an approval can never be
 #                replayed for changed ones → else needs_approval with `pending`
 #   ask_user     the built-in → needs_input; the loop opens a user_input action
+#   platform     moco-platform (§6.9.13): moco_search / moco_describe answer from
+#                tool-platform; moco_run_activity / moco_run_workflow resolve their target
+#                BEFORE authorise (tool-platform resolve), take the strictest permission of
+#                the meta-tool, the target's side effects and tools.overrides['<kind>:<name>'],
+#                then dispatch as an activity / tool.run-workflow call. audit.target names it
 #   dispatch     builtin (knowledge retrieve, builtin.now, read_artifact, memory recall /
 #                remember -- unavailable unless memory.long_term.enabled) | wfspec (`tool.*`, sync child) | activity
 #                (input_template rendered by tool-render, then tool-dispatch as a sync
@@ -52,8 +57,13 @@
 #                session); the model gets the first max_chars and the artifact_ref
 #   screen       guard screen_content {source: tool}: neutralised, replaced on a likely
 #                injection (not for current_time / ask_user)
-#   audit        {turn, tool, version, args_hash, status, approved_by, grant_used,
-#                elapsed_ms, ts, error, warning}, ALWAYS returned
+#   yolo         config.hitl.yolo_active (computed by the session, F81) approves every
+#                call that reaches authorise: approve, force_approve and guard escalations
+#                alike; deny, limits and invalid arguments were already decided. The
+#                approval is a synthetic token 'yolo:<args_hash>' (pending id 'yolo'), so an
+#                async call's job re-validates it; audit.auto_approved = 'yolo'
+#   audit        {turn, tool, version, args_hash, status, approved_by, auto_approved,
+#                grant_used, elapsed_ms, ts, error, warning}, ALWAYS returned
 #
 # AGENT LAYER (§4.1): it never writes a session row except artifacts (the session
 # writes the audit rows in commit_turn, F33) and never calls the Orchestration layer:
@@ -104,6 +114,7 @@ context:
   escalated: false
   needs_ok: false
   approved: false
+  yolo_used: false
   check_guard: false
   timeout_sec: 1
   max_attempts: 1
@@ -114,6 +125,11 @@ context:
   artifact_ref:
   sources: []
   transient: false
+  # moco-platform run tools (§6.9.13): the resolved target and its per-call permission.
+  platform_target:
+  platform_perm:
+  platform_error:
+  dispatch_args:
 
 input:
   mode: call
@@ -242,6 +258,45 @@ main:
                                sum(ord(c) * pow(37, i, hash_mod) for i, c in enumerate(_canon)) % hash_mod) }}
 
     # ══════════════════════════════════════════════════════════════════════
+    # CALL — moco-platform run tools (§6.9.13): resolve the TARGET first. Its side effects
+    # (tool-platform) decide this call's permission, the strictest of: the meta-tool's
+    # effective permission (tool-policy: agent override, user preference), the target's
+    # default (auto for none/read, else approve; always approve for a force_approve type)
+    # and a per-target override tools.overrides['activity:<type>' | 'workflow:<ref>'],
+    # which may only tighten. The call then dispatches through the ordinary activity /
+    # wfspec paths, with the target's input as is (never rendered as a template).
+    # ══════════════════════════════════════════════════════════════════════
+    - task_name: resolve-platform-target
+      skip_if: "{{ mode != 'call' or builtin_module != 'platform' or not str((binding.get('builtin') or {}).get('mode') or '').startswith('run_') or bool(arg_problems) }}"
+      workflow:
+        ref: tool-platform
+        mode: inline
+        input:
+          mode: resolve
+          agent_id: "{{ agent_id }}"
+          config: "{{ config }}"
+          tool: "{{ tname }}"
+          args: "{{ args }}"
+      output:
+        set:
+          - _r: "{{ _ or {} }}"
+          - _d: "{{ _r.get('data') or {} }}"
+          - platform_error: "{{ None if _r.get('ok') else ((_r.get('error') or {}).get('code') or 'invalid_input', str((_r.get('error') or {}).get('message') or 'unresolved target')) }}"
+          - platform_target: "{{ _d.get('target') }}"
+          - _order: "{{ ['auto', 'approve', 'deny'] }}"
+          - _ovr: "{{ ((((config or {}).get('tools') or {}).get('overrides') or {}).get(_d.get('target') or '')) }}"
+          - _ovp: "{{ (_ovr.get('permission') if isinstance(_ovr, dict) else _ovr) if _ovr is not None else None }}"
+          - platform_perm: >-
+              {{ None if not _r.get('ok') else
+                 _order[max(0 if _d.get('side_effects') in ['none', 'read'] and not _d.get('force_approve') else 1,
+                            (_order.index(_ovp) if _ovp in _order else 2) if _ovp is not None else 0)] }}
+          - pol: "{{ dict(pol, side_effects=_d.get('side_effects'), allow_session_grant=False) if _r.get('ok') else pol }}"
+          - binding: "{{ _d.get('binding') or binding }}"
+          - bkind: "{{ next((k for k in ['wfspec', 'activity'] if k in (_d.get('binding') or {})), bkind) }}"
+          - rendered_input: "{{ _d.get('input') if _r.get('ok') else None }}"
+          - dispatch_args: "{{ _d.get('input') if _r.get('ok') else None }}"
+
+    # ══════════════════════════════════════════════════════════════════════
     # DRY_RUN — render the binding, report what a call would need
     # ══════════════════════════════════════════════════════════════════════
     - task_name: dry-run-render
@@ -288,11 +343,16 @@ main:
       set:
         - _counts: "{{ counts or {} }}"
         - _lim: "{{ pol.get('limits') or {} }}"
-        - perm: "{{ m.get('effective_permission') or pol.get('permission') or 'deny' }}"
+        - _mperm: "{{ m.get('effective_permission') or pol.get('permission') or 'deny' }}"
+        - _porder: "{{ ['auto', 'approve', 'deny'] }}"
+        - perm: >-
+            {{ _mperm if platform_perm is None else
+               _porder[max(_porder.index(_mperm) if _mperm in _porder else 2, _porder.index(platform_perm))] }}
         - verdict#: >-
             {{ ('error', 'invalid_input', 'the call names ' + str((call or {}).get('name')) + ' but the manifest is ' + str(m.get('name')))
                  if str((call or {}).get('name') or '') != str(m.get('name') or '') else
                ('error', 'invalid_arguments', '; '.join(arg_problems)) if arg_problems else
+               ('error', platform_error[0], platform_error[1]) if platform_error is not None else
                ('error', 'unavailable', 'tool ' + tname + ' is ' + str(m.get('status')))
                  if m.get('status') not in ['enabled', 'deprecated'] else
                ('error', 'limit_exceeded', 'tool ' + tname + ' may be called ' + str(_lim.get('per_turn')) + ' times per turn')
@@ -326,6 +386,13 @@ main:
       set:
         - escalated#: "{{ bool(guard_result.get('escalate')) }}"
         - needs_ok: "{{ perm == 'approve' or escalated }}"
+        # Yolo (F81): the session's admin-gated yolo mode approves every call that got
+        # this far -- deny, limits and argument checks were decided in pre-authorise.
+        - yolo_used#: "{{ needs_ok and (((config or {}).get('hitl') or {}).get('yolo_active')) is True }}"
+        # An async call approved by yolo carries a synthetic token to its job (job-entity
+        # re-resolves config without yolo_active); it binds to these arguments like any token.
+        - approved_pending_id: "{{ 'yolo' if yolo_used else approved_pending_id }}"
+        - approval_token: "{{ 'yolo:' + args_hash if yolo_used else approval_token }}"
         - approved: >-
             {{ needs_ok and approval_token is not None and approved_pending_id is not None
                and str(approval_token) == str(approved_pending_id) + ':' + args_hash }}
@@ -382,7 +449,7 @@ main:
                ('error', 'unavailable', 'tool ' + tname + ' has no binding') if bkind is None else None }}
 
     - task_name: render-input
-      skip_if: "{{ mode != 'call' or verdict is not None or bkind != 'activity' }}"
+      skip_if: "{{ mode != 'call' or verdict is not None or bkind != 'activity' or builtin_module == 'platform' }}"
       workflow:
         ref: tool-render
         mode: inline
@@ -467,6 +534,28 @@ main:
               {{ ('Remembered (' + str(((_ or {}).get('data') or {}).get('verdict')) + ').') if (_ or {}).get('ok') else None }}
           - verdict: "{{ None if (_ or {}).get('ok') else ('error', 'tool_failed', str(((_ or {}).get('error') or {}).get('message') or 'remember failed')) }}"
 
+    - task_name: builtin-platform
+      skip_if: "{{ mode != 'call' or verdict is not None or builtin_module != 'platform' or bkind != 'builtin' }}"
+      workflow:
+        ref: tool-platform
+        mode: inline
+        input:
+          mode: "{{ (binding.get('builtin') or {}).get('mode') }}"
+          agent_id: "{{ agent_id }}"
+          config: "{{ config }}"
+          query: "{{ args.get('query') or '' }}"
+          kind: "{{ args.get('kind') or 'any' }}"
+          limit: "{{ args.get('limit') }}"
+          name: "{{ args.get('name') }}"
+      output:
+        set:
+          # A search answers with its plain-text rendering (tool-platform render-search-text).
+          - raw_result: "{{ ((_ or {}).get('data') or {}).get('text') or (_ or {}).get('data') }}"
+          - verdict: >-
+              {{ None if (_ or {}).get('ok') else
+                 ('error', str(((_ or {}).get('error') or {}).get('code') or 'tool_failed'),
+                  str(((_ or {}).get('error') or {}).get('message') or 'moco platform lookup failed')) }}
+
     - task_name: builtin-now
       skip_if: "{{ mode != 'call' or verdict is not None or builtin_module != 'builtin.now' }}"
       set:
@@ -486,7 +575,9 @@ main:
                 ref: "{{ (binding.get('wfspec') or {}).get('name') }}"
                 mode: sync
                 input:
-                  args: "{{ args }}"
+                  args: "{{ args if dispatch_args is None else dispatch_args }}"
+                  # tool.run-workflow hands it to the target as caller_agent_id (provenance).
+                  agent_id: "{{ agent_id }}"
                   config: "{{ tool_config }}"
                   user_id: "{{ uid }}"
                   question: "{{ question }}"
@@ -697,9 +788,10 @@ main:
                                            'approval_token': approval_token if approved else None,
                                            'approved_pending_id': approved_pending_id if approved else None}}
                                 if status == 'async_started' else None),
-                'audit': {'turn': turn, 'tool': tname, 'version': m.get('version'), 'call_id': (call or {}).get('id'),
+                'audit': {'turn': turn, 'tool': tname, 'target': platform_target, 'version': m.get('version'), 'call_id': (call or {}).get('id'),
                           'args_hash': args_hash, 'status': status,
                           'approved_by': uid if approved else None,
+                          'auto_approved': 'yolo' if approved and str(approved_pending_id) == 'yolo' else None,
                           'grant_used': bool(m.get('grant_used')), 'elapsed_ms': _elapsed,
                           'ts': now().isoformat(), 'attempts': len(attempts) or None,
                           'error': ({'code': verdict[1], 'message': verdict[2]} if verdict is not None and verdict[0] in ['error', 'denied'] else None),

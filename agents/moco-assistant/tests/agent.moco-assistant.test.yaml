@@ -12,9 +12,11 @@ test_cases:
     expect:
       assert:
         - "{{ definition['agent_id'] == 'moco-assistant' and definition['profiles'] == ['chat', 'rag', 'react', 'memory', 'claude', 'builder'] }}"
-        - "{{ definition['toolsets'] == ['harness-builtin'] and definition['memory']['long_term']['enabled'] == True }}"
+        - "{{ definition['toolsets'] == ['harness-builtin', 'moco-platform'] and definition['memory']['long_term']['enabled'] == True }}"
         - "{{ definition['deployment']['claude_agent_worker'] == True and definition['claude']['apikey_secret_key'] == 'MY_CLAUDE_APIKEY' }}"
         - "{{ definition['router']['default_profile'] in definition['profiles'] }}"
+        # react by default, and its route covers capability questions and actions (moco-platform).
+        - "{{ definition['router']['default_profile'] == 'react' and 'activity' in definition['profile_overrides']['react']['route_description'] }}"
         - "{{ all(v in definition['profiles'] for v in definition['router']['slash'].values()) }}"
         - "{{ definition['knowledge']['sources'] == ['moco-docs'] and definition['persona_prompt'] == 'persona.moco' }}"
         # The trace hook observes the five deferred events, detached (never on the turn path).

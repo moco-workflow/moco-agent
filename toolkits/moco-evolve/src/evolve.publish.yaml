@@ -1,0 +1,194 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# EVOLVE.PUBLISH — publish a package, private to the caller (design §6.17.1, §6.17.3)
+# ================================================================================
+# 1. refuse protected packages (agent-harness*: the harness's own gates are phase 4d; moco-evolve)
+#    and a package without its main wfspec (a file whose workflow_name is the package name);
+# 2. validate every file (builtin.wfspec.validate) and stop on an error;
+# 3. the wfspec row: created in `namespace_id` when the package is new (sys.deploy.wfspec set,
+#    P-3: wfspec:create there); an existing package stays in its namespace;
+# 4. the version: given, else the latest published + one patch (0.1.0 for a new package);
+# 5. sys.deploy.package.publish (P-3: wfspec:create; the server builds manifest.tools /
+#    .schedules / .workflows, P-2) with provenance manifest.origin {agent_id, user_id, at}.
+#    The new version reaches the caller only (stage dev). evolve.release widens it.
+# Children run `sync` so their activities run under the sys workflow's own name, which the
+# platform's deploy-write guard trusts.
+# ================================================================================
+
+header:
+  schema_version: 2.0.0
+  workflow_name: evolve.publish
+  metadata:
+    tool:
+      name: evolve_publish
+      description: >-
+        Publish a moco workflow package (path -> YAML text; one wfspec must be named after the
+        package) as a new version, deployed to you only on the dev stage. Validates first. A new
+        package needs namespace_id. Use evolve_release to share it more widely.
+      parameters:
+        type: object
+        properties:
+          package: {type: string, description: "Package name: lowercase letters, digits, - and _ (no dots)."}
+          files: {type: object, description: "path -> YAML text; put sources under src/."}
+          description: {type: string, description: "What the package does, one sentence."}
+          namespace_id: {type: string, description: "The namespace for a NEW package; ignored for an existing one."}
+          version: {type: string, description: "major.minor.patch; omit to bump the latest patch."}
+        required: [package, files, description]
+      side_effects: write
+      timeout_sec: 120
+
+input:
+  package: ""
+  files: {}
+  description: ""
+  namespace_id:
+  version:
+  caller_agent_id:
+
+context:
+  package_pattern: "^[a-z0-9][a-z0-9_-]{1,63}$"
+  protected_prefixes: ["agent-harness", "moco-evolve"]
+  report: {}
+  wfspec_row: {}
+  latest: {}
+  published: {}
+
+output:
+  package: "{{ package }}"
+  version: "{{ new_version }}"
+  namespace_id: "{{ ns }}"
+  package_id: "{{ published.get('id') }}"
+  tools: "{{ [t.get('name') for t in ((published.get('manifest') or {}).get('tools') or [])] }}"
+  workflows: "{{ [w.get('workflow_name') for w in ((published.get('manifest') or {}).get('workflows') or [])] }}"
+
+main:
+  tasks:
+    - task_name: check-input
+      set:
+        - _files: "{{ {str(k): str(v) for k, v in (files or {}).items()} if isinstance(files, dict) else {} }}"
+        - src_files: "{{ {k: v for k, v in _files.items() if k.lower().endswith(('.yaml', '.yml')) and not k.lower().endswith(('.test.yaml', '.test.yml'))} }}"
+        - _main_re: "{{ r'(?m)^\\s*workflow_name:\\s*[\\'\\\"]?' + re.escape(str(package)) + r'[\\'\\\"]?\\s*$' }}"
+        - main_path: "{{ next((k for k, v in sorted(src_files.items()) if re.search(_main_re, v)), None) }}"
+        - problem: >-
+            {{ 'package must match ' + package_pattern if not re.match(package_pattern, str(package or '')) else
+               'package ' + str(package) + ' is protected: it cannot be published through evolve tools'
+                 if any(str(package).startswith(p) for p in protected_prefixes) else
+               'files must hold at least one wfspec (*.yaml)' if not src_files else
+               'one wfspec must be named after the package (workflow_name: ' + str(package) + ')' if main_path is None else
+               'version must be major.minor.patch' if version and not re.match(r'^\\d+\\.\\d+\\.\\d+$', str(version)) else None }}
+
+    - task_name: reject-bad-input
+      raise:
+        if: "{{ problem is not None }}"
+        type: error
+        error_type: AbortError
+        message: "evolve.publish: {{ problem }}"
+
+    - task_name: validate
+      activity:
+        type: builtin.wfspec.validate
+        input:
+          files: "{{ src_files }}"
+      output:
+        set:
+          - report: "{{ _ or {} }}"
+
+    - task_name: reject-invalid
+      raise:
+        if: "{{ report.get('ok') is not True }}"
+        type: error
+        error_type: AbortError
+        message: "evolve.publish: validation failed: {{ json.dumps([{'path': f.get('path'), 'errors': f.get('errors')} for f in (report.get('files') or []) if f.get('errors')])[:1500] }}"
+
+    - task_name: read-wfspec
+      activity:
+        type: builtin.deploy.wfspec.get
+        input:
+          wfspec_name: "{{ package }}"
+      output:
+        set:
+          - wfspec_row: "{{ _ or {} }}"
+      on_error:
+        catch: true
+        do:
+          set:
+            - wfspec_row: {}
+
+    - task_name: plan-namespace
+      set:
+        - ns: "{{ wfspec_row.get('namespace_id') or namespace_id }}"
+        - is_new: "{{ not wfspec_row }}"
+
+    - task_name: reject-no-namespace
+      raise:
+        if: "{{ not ns }}"
+        type: error
+        error_type: AbortError
+        message: "evolve.publish: package {{ package }} is new: give namespace_id"
+
+    - task_name: create-wfspec
+      skip_if: "{{ not is_new }}"
+      workflow:
+        ref: sys.deploy.wfspec
+        mode: sync
+        input:
+          operator: set
+          wfspec_name: "{{ package }}"
+          namespace_id: "{{ ns }}"
+          description: "{{ description }}"
+          owner: '{{ str(__user_info__.get("user_id")) }}'
+          tags: ["moco-evolve"]
+          share_to_all: false
+
+    - task_name: read-latest
+      skip_if: "{{ is_new or bool(version) }}"
+      activity:
+        type: builtin.deploy.query.get_latest_package
+        input:
+          namespace_id: "{{ ns }}"
+          wfspec_name: "{{ package }}"
+      output:
+        set:
+          - latest: "{{ _ or {} }}"
+      on_error:
+        catch: true
+        do:
+          set:
+            - latest: {}
+
+    - task_name: plan-version
+      set:
+        - new_version: >-
+            {{ str(version) if version else
+               '%d.%d.%d' % (int(latest['version_major']), int(latest['version_minor']), int(latest['version_patch']) + 1)
+                 if latest.get('version_major') is not None else '0.1.0' }}
+        - _parts: "{{ [int(x) for x in new_version.split('.')] }}"
+        - major: "{{ _parts[0] }}"
+        - minor: "{{ _parts[1] }}"
+        - patch: "{{ _parts[2] }}"
+        - file_list: >-
+            {{ [{'file_order': i, 'filename': k, 'content': v}
+                for i, (k, v) in enumerate([(main_path, src_files[main_path])]
+                                           + [(k, v) for k, v in sorted(src_files.items()) if k != main_path])] }}
+        - manifest: >-
+            {{ {'description': str(description or ''),
+                'origin': {'agent_id': caller_agent_id, 'user_id': str(__user_info__.get('user_id')),
+                           'via': 'moco-evolve', 'at': now().isoformat()}} }}
+
+    - task_name: publish
+      workflow:
+        ref: sys.deploy.package.publish
+        mode: sync
+        input:
+          operator: create_with_files
+          wfspec_name: "{{ package }}"
+          version_major: "{{ major }}"
+          version_minor: "{{ minor }}"
+          version_patch: "{{ patch }}"
+          manifest: "{{ manifest }}"
+          files: "{{ file_list }}"
+        options:
+          retry_policy: {timeout_sec: 110, max_attempts: 1}
+      output:
+        set:
+          - published: "{{ _ if isinstance(_, dict) else {} }}"

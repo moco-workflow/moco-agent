@@ -3,7 +3,7 @@ import { ChevronDown } from 'lucide-react';
 import { clearToolPref, listToolPrefs, listTools, setToolPref } from '@/lib/agent-api';
 import { useAuth } from '@/lib/auth/auth-context';
 import { useAgent } from '@/lib/agent-context';
-import { AgentToolsets } from './agent-toolsets';
+import { AgentToolsets, PlatformAccess } from './agent-toolsets';
 import { cn } from '@/lib/utils';
 import type { ToolManifest, ToolPermission, ToolPref } from '@/types/admin';
 
@@ -99,6 +99,7 @@ export function ToolsPanel() {
   return (
     <div>
       {role === 'admin' && !isLoading && <AgentToolsets tools={tools} />}
+      {role === 'admin' && !isLoading && <PlatformAccess />}
       <div className="mb-4 flex items-center gap-3">
         <p className="flex-1 text-sm text-gray-500">
           {showAll ? 'Every enabled tool in this deployment.' : `The tools ${displayName} can use (its toolsets: ${toolsets.join(', ') || 'none'}).`}{' '}

@@ -101,7 +101,7 @@
 #   in   user_message {message, message_id, caller_workflow_id, sent_at, progress?}
 #        progress: true -> the caller also gets `agent_answer` events with kind: progress
 #        (routed, running; the loop adds searching / thinking / calling), so a per-turn
-#        caller can show them -- the entity's own `progress#` debug events go to the
+#        caller can show them -- the entity's own `progress#` stream events go to the
 #        trace of the turn that STARTED it, not this one.
 #        retire {}                                   admin-initiated retire
 #        subagent_event {job_id, kind, status}       a job reported (job-manager)
@@ -156,6 +156,12 @@ context:
   catalog: []
   available: []
   role: user
+  # Yolo mode (F81): `yolo` is the user's switch for this session (agent-cli `yolo`,
+  # kept in meta.yolo); `yolo_active` is what the tools see as config.hitl.yolo_active:
+  # the switch AND the agent's hitl.allow_yolo AND a known, non-guest caller.
+  yolo: false
+  yolo_active: false
+  role_known: false
   router_view: []
   router_result: {}
   context_bundle: {}
@@ -370,6 +376,7 @@ main:
                 - summary: "{{ stored_context.get('summary') or '' }}"
                 - summary_upto_turn: "{{ int(stored_context.get('summary_upto_turn') or 0) }}"
                 - turn_count#: "{{ meta.get('turn_count') or 0 }}"
+                - yolo: "{{ meta.get('yolo') is True }}"
                 - title: "{{ meta.get('title') or '' }}"
                 - tool_counts: "{{ dict(meta.get('tool_counts') or {}) }}"
 
@@ -487,6 +494,8 @@ main:
                         'sent_at': _sent_at,
                         'received_at': now().isoformat()}
                        if accept else {} }}
+                # Yolo (F81): a bool sets the session's switch; absent keeps it.
+                - yolo#: "{{ _d['yolo'] if accept and isinstance(_d.get('yolo'), bool) else yolo }}"
                 - last_activity_at: "{{ now().isoformat() if accept else last_activity_at }}"
 
             - task_name: reply-rejected
@@ -518,7 +527,7 @@ main:
               set:
                 - last_turn_started_at: "{{ now().isoformat() }}"
                 # The progress channel (§11.4): best-effort `progress#` at stage
-                # boundaries, seen on the debug feed of the turn's trace. Never read.
+                # boundaries, seen on the event stream of the turn's trace. Never read.
                 - progress#: "{{ {'stage': 'received', 'turn': turn_count + 1} }}"
                 - turn_blocked: false
 
@@ -701,11 +710,22 @@ main:
                 set:
                   - available: "{{ (_ or {}).get('available') or [] }}"
                   - role: "{{ (_ or {}).get('role') or 'user' }}"
+                  - role_known: "{{ bool((_ or {}).get('role')) }}"
               on_error:
                 catch: true
                 do:
                   set:
                     - available: []
+                    - role_known: false
+
+            # Yolo mode (F81): stamped into config on every message, after any reload
+            # (agent-config resolves yolo_active false). Fails closed: the switch alone,
+            # an unknown role, a guest or a denied caller gives no yolo. The tools read config.hitl.yolo_active.
+            - task_name: apply-yolo
+              set:
+                - _hitl: "{{ config.get('hitl') if isinstance(config.get('hitl'), dict) else {} }}"
+                - yolo_active#: "{{ _hitl.get('allow_yolo') is True and yolo is True and role_known is True and role in ['user', 'admin'] }}"
+                - config: "{{ dict(config, hitl=dict(_hitl, yolo_active=yolo_active)) }}"
 
       # ════════════════════════════════════════════════════════════════════
       # ROUTING — which profile, with what query, over which sources (§6.7).
@@ -879,8 +899,10 @@ main:
                 - _elapsed: "{{ max(0.0, (now().replace(tzinfo=None) - _received).total_seconds()) }}"
                 # min(profile budget, turn budget left); never below 5s, so a
                 # late message still gets a (failing, persisted) attempt.
+                # limits.profile_budget_sec (agent tier, optional) EXTENDS every profile's
+                # budget, for a slow model; the turn budget still caps it.
                 - budget_sec#: >-
-                    {{ int(max(5, min(profile.get('budget_sec') or 40,
+                    {{ int(max(5, min(max(profile.get('budget_sec') or 40, int(_limits.get('profile_budget_sec') or 0)),
                                       (_limits.get('turn_budget_sec') or 110) - _elapsed))) }}
 
             # Bounded by budget_sec, and unable to fail the entity (see header).
@@ -1264,6 +1286,7 @@ main:
                 - meta_patch:
                     title: "{{ title }}"
                     last_route: "{{ turn_route }}"
+                    yolo: "{{ yolo }}"
                     config_version: "{{ config_version }}"
                     usage:
                       turns: 1

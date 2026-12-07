@@ -1,0 +1,75 @@
+test_type: integration-test
+
+# evolve.publish (design §6.17.1): protected and malformed packages are refused before any
+# platform call; validation stops a bad package; a new package needs a namespace and gets its
+# wfspec row; the version bumps the latest patch; the main wfspec goes first; provenance names
+# the calling agent. Platform calls are mocked by task name; "{{ 1 / 0 }}" proves a step did
+# not run.
+
+wfspec:
+  name: evolve.publish
+
+test_data:
+  main_text: &main_text "header:\n  schema_version: 2.0.0\n  workflow_name: weather\nmain:\n  set:\n    - x: 1\n"
+  helper_text: &helper_text "header:\n  schema_version: 2.0.0\n  workflow_name: weather-helper\nmain:\n  set:\n    - y: 1\n"
+  valid: &valid {ok: true, error_count: 0, warning_count: 0, files: []}
+  invalid: &invalid {ok: false, error_count: 1, warning_count: 0, files: [{path: src/weather.yaml, errors: ["static: duplicate task_name"]}]}
+  existing: &existing {name: weather, namespace_id: team, share_to_all: false}
+  latest: &latest {package_id: "weather:0.1.4", wfspec_name: weather, version_major: 0, version_minor: 1, version_patch: 4, manifest: {}}
+
+test_cases:
+  - id: a-harness-package-is-protected
+    input: {package: agent-harness-tools, files: {src/agent-harness-tools.yaml: "x"}, description: d}
+    mocks:
+      - {step_name: validate, _: "{{ 1 / 0 }}"}
+    expect:
+      error: {error_type: AbortError}
+
+  - id: a-package-without-its-main-wfspec-is-refused
+    input: {package: weather, files: {src/weather-helper.yaml: *helper_text}, description: d}
+    mocks:
+      - {step_name: validate, _: "{{ 1 / 0 }}"}
+    expect:
+      error: {error_type: AbortError}
+
+  - id: a-validation-error-stops-the-publish
+    input: {package: weather, files: {src/weather.yaml: *main_text}, description: d, namespace_id: team}
+    mocks:
+      - {step_name: validate, _: *invalid}
+      - {step_name: publish, _: "{{ 1 / 0 }}"}
+    expect:
+      error: {error_type: AbortError}
+
+  - id: a-new-package-needs-a-namespace
+    input: {package: weather, files: {src/weather.yaml: *main_text}, description: d}
+    mocks:
+      - {step_name: validate, _: *valid}
+      - {step_name: read-wfspec, _: null}
+      - {step_name: create-wfspec, _: "{{ 1 / 0 }}"}
+    expect:
+      error: {error_type: AbortError}
+
+  - id: a-new-package-gets-its-wfspec-row-and-version-0-1-0
+    input: {package: weather, files: {src/weather.yaml: *main_text}, description: "Weather lookup", namespace_id: team, caller_agent_id: ops}
+    mocks:
+      - {step_name: validate, _: *valid}
+      - {step_name: read-wfspec, _: null}
+      - {step_name: create-wfspec, _: {name: weather, namespace_id: team}}
+      - {step_name: read-latest, _: "{{ 1 / 0 }}"}
+      - {step_name: publish, _: "{{ {'id': 'weather:0.1.0', 'manifest': {}} if (major, minor, patch) == (0, 1, 0) and manifest['origin']['agent_id'] == 'ops' else 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ version == '0.1.0' and namespace_id == 'team' and package_id == 'weather:0.1.0' }}"
+
+  - id: an-existing-package-bumps-the-patch-and-puts-main-first
+    input: {package: weather, files: {src/weather-helper.yaml: *helper_text, src/weather.yaml: *main_text, tests/weather.test.yaml: "test_type: unit-test"}, description: d, namespace_id: elsewhere, caller_agent_id: ops}
+    mocks:
+      - {step_name: validate, _: *valid}
+      - {step_name: read-wfspec, _: *existing}
+      - {step_name: create-wfspec, _: "{{ 1 / 0 }}"}
+      - {step_name: read-latest, _: *latest}
+      - {step_name: publish, _: "{{ {'id': 'weather:0.1.5', 'manifest': {'tools': [{'name': 'weather_now'}], 'workflows': [{'workflow_name': 'weather'}, {'workflow_name': 'weather-helper'}]}} if [f['filename'] for f in file_list] == ['src/weather.yaml', 'src/weather-helper.yaml'] else 1 / 0 }}"}
+    expect:
+      assert:
+        # The package stays in its namespace; tests are not published as sources.
+        - "{{ version == '0.1.5' and namespace_id == 'team' and tools == ['weather_now'] and workflows == ['weather', 'weather-helper'] }}"

@@ -11,6 +11,7 @@ import { useSessions } from '@/hooks/use-sessions';
 import { useAgent } from '@/lib/agent-context';
 import { MessageSquare } from 'lucide-react';
 import { SetupCard } from './setup/setup-card';
+import { YoloBanner, YoloToggle } from './yolo-toggle';
 
 /** Per-agent openers. An agent with none gets a plain prompt. */
 const SUGGESTED_QUESTIONS: Record<string, string[]> = {
@@ -38,7 +39,7 @@ export function ChatWindow() {
   // The sidebar owns which conversation is open; this hook only shows and sends
   // into it. Refreshing after each turn is what makes a brand new conversation
   // appear in the list, titled from its first message.
-  const { messages, isLoading, isHydrating, sendMessage, respond, rate, progress, retry } = useChat({
+  const { messages, isLoading, isHydrating, sendMessage, respond, rate, progress, retry, allowYolo, yolo, setYolo } = useChat({
     sessionId: activeSessionId,
     onTurnComplete: refresh,
   });
@@ -120,7 +121,12 @@ export function ChatWindow() {
           />
         )}
 
-        <InputBar onSend={sendMessage} disabled={isLoading || isHydrating} />
+        {allowYolo && yolo && <YoloBanner />}
+        <InputBar
+          onSend={sendMessage}
+          disabled={isLoading || isHydrating}
+          leading={allowYolo ? <YoloToggle yolo={yolo} onChange={setYolo} disabled={isHydrating} /> : undefined}
+        />
       </div>
     </div>
   );

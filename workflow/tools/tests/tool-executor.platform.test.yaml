@@ -1,0 +1,221 @@
+test_type: integration-test
+
+# tool-executor with the moco-platform run tools (design §6.9.13). The target is resolved
+# before authorising (tool-platform resolve, mocked by task name as `resolve-platform-target`)
+# and the call's permission is the strictest of the meta-tool's effective permission, the
+# target's default (auto for none/read, approve otherwise or when force_approve) and a
+# per-target override, which only tightens. Dispatch and screening are mocked. A "{{ 1 / 0 }}"
+# mock is the sentinel that a step did NOT run.
+
+wfspec:
+  name: tool-executor
+
+test_data:
+  run_activity: &run_activity
+    name: moco_run_activity
+    version: 1
+    title: Run a moco activity
+    description: Run one moco activity.
+    status: enabled
+    effective_permission: auto
+    parameters: {type: object, properties: {activity_type: {type: string}, input: {type: object}}, required: [activity_type, input]}
+    binding: {builtin: {module: platform, mode: run_activity}}
+    result: {max_chars: 8000}
+    policy: {side_effects: read, permission: auto, idempotent: false, allow_session_grant: false, limits: {per_turn: 6, per_session: 60}}
+    execution: {timeout_sec: 60, mode: sync, retry: {max_attempts: 1}}
+  run_activity_approve: &run_activity_approve
+    name: moco_run_activity
+    version: 1
+    title: Run a moco activity
+    description: Run one moco activity.
+    status: enabled
+    effective_permission: approve
+    parameters: {type: object, properties: {activity_type: {type: string}, input: {type: object}}, required: [activity_type, input]}
+    binding: {builtin: {module: platform, mode: run_activity}}
+    result: {max_chars: 8000}
+    policy: {side_effects: read, permission: auto, idempotent: false, allow_session_grant: false, limits: {per_turn: 6, per_session: 60}}
+    execution: {timeout_sec: 60, mode: sync, retry: {max_attempts: 1}}
+  run_workflow: &run_workflow
+    name: moco_run_workflow
+    version: 1
+    title: Run a shared moco workflow
+    description: Run one shared workflow.
+    status: enabled
+    effective_permission: auto
+    parameters: {type: object, properties: {workflow: {type: string}, input: {type: object}}, required: [workflow, input]}
+    binding: {builtin: {module: platform, mode: run_workflow}}
+    result: {max_chars: 8000}
+    policy: {side_effects: read, permission: auto, idempotent: false, allow_session_grant: false, limits: {per_turn: 6, per_session: 60}}
+    execution: {timeout_sec: 60, mode: sync, retry: {max_attempts: 1}}
+  search: &search
+    name: moco_search
+    version: 1
+    title: Search moco capabilities
+    description: Search.
+    status: enabled
+    effective_permission: auto
+    parameters: {type: object, properties: {query: {type: string}}, required: [query]}
+    binding: {builtin: {module: platform, mode: search}}
+    result: {max_chars: 6000}
+    policy: {side_effects: none, permission: auto, idempotent: true, limits: {per_turn: 4, per_session: 50}}
+    execution: {timeout_sec: 30, mode: sync, retry: {max_attempts: 1}}
+  s3_read: &s3_read
+    ok: true
+    error: null
+    data: {target: "activity:s3.get_object", kind: activity, side_effects: read, force_approve: false, input: {bucket: b, key: k},
+           binding: {activity: {type: s3.get_object, input_template: {}, merge_args: false}}}
+  s3_put: &s3_put
+    ok: true
+    error: null
+    data: {target: "activity:s3.put_object", kind: activity, side_effects: external, force_approve: false, input: {bucket: b, key: k, body: "plain body"},
+           binding: {activity: {type: s3.put_object, input_template: {}, merge_args: false}}}
+  shell_full: &shell_full
+    ok: true
+    error: null
+    data: {target: "activity:shell.run", kind: activity, side_effects: read, force_approve: true, input: {command: ls},
+           binding: {activity: {type: shell.run, input_template: {}, merge_args: false}}}
+  echo_wf: &echo_wf
+    ok: true
+    error: null
+    data: {target: "workflow:demo/demo-echo", kind: workflow, side_effects: none, force_approve: false, input: {message: hi},
+           binding: {wfspec: {name: tool.run-workflow, workflow: {ref: demo/demo-echo}, timeout_sec: 300}}}
+  not_found: &not_found
+    ok: false
+    data: null
+    error: {code: not_found, message: "activity shell.run is not reachable for this agent (tier extended); use moco_search", retryable: false}
+  fence: &fence {ok: true, data: {items: [{text: '{"body": "hello"}', n: 1, action: fence, injection_p: 0.05}], degraded: false}}
+
+test_cases:
+
+  - id: a-read-target-runs-auto-with-its-own-input
+    input: {mode: call, agent_id: ops, session_id: s1, turn: 2, question: "read the object", budget_sec: 60, manifest: *run_activity,
+            call: {id: c1, name: moco_run_activity, arguments: {activity_type: s3.get_object, input: {bucket: b, key: k}}}}
+    mocks:
+      - {step_name: resolve-platform-target, _: *s3_read}
+      # The input reaches tool-dispatch as is: the sentinel fails unless it is the target's input.
+      - {step_name: dispatch-activity, _: "{{ {'result': {'body': 'hello'}} if rendered_input == {'bucket': 'b', 'key': 'k'} and binding['activity']['type'] == 's3.get_object' else 1 / 0 }}"}
+      - {step_name: screen-result, _: *fence}
+    expect:
+      assert:
+        - "{{ ok == True and data['status'] == 'ok' and data['audit']['target'] == 'activity:s3.get_object' and data['audit']['tool'] == 'moco_run_activity' }}"
+
+  - id: an-external-target-needs-approval-and-no-session-grant
+    input: {mode: call, agent_id: ops, session_id: s1, turn: 2, question: "write the object", budget_sec: 60, manifest: *run_activity,
+            call: {id: c1, name: moco_run_activity, arguments: {activity_type: s3.put_object, input: {bucket: b, key: k, body: "plain body"}}}}
+    mocks:
+      - {step_name: resolve-platform-target, _: *s3_put}
+      - {step_name: dispatch-activity, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == True and data['status'] == 'needs_approval' and data['pending']['offer_session_grant'] == False }}"
+        - "{{ data['pending']['detail']['side_effects'] == 'external' and 's3.put_object' in data['pending']['summary'] }}"
+
+  - id: a-force-approve-target-asks-even-when-read
+    input: {mode: call, agent_id: ops, session_id: s1, turn: 2, question: "list files", budget_sec: 60, manifest: *run_activity,
+            call: {id: c1, name: moco_run_activity, arguments: {activity_type: shell.run, input: {command: ls}}}}
+    mocks:
+      - {step_name: resolve-platform-target, _: *shell_full}
+      - {step_name: dispatch-activity, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == True and data['status'] == 'needs_approval' }}"
+
+  # Yolo mode (F81) covers force_approve too: only deny and the hard checks stop a call.
+  - id: yolo-runs-a-force-approve-target
+    input: {mode: call, agent_id: ops, session_id: s1, turn: 2, question: "list files", budget_sec: 60, manifest: *run_activity,
+            config: {hitl: {yolo_active: true}},
+            call: {id: c1, name: moco_run_activity, arguments: {activity_type: shell.run, input: {command: ls}}}}
+    mocks:
+      - {step_name: resolve-platform-target, _: *shell_full}
+      - {step_name: dispatch-activity, _: {result: {stdout: "a.txt"}}}
+      - {step_name: screen-result, _: *fence}
+    expect:
+      assert:
+        - "{{ ok == True and data['status'] == 'ok' and data['audit']['target'] == 'activity:shell.run' and data['audit']['auto_approved'] == 'yolo' }}"
+
+  - id: yolo-never-lifts-a-per-target-deny
+    input: {mode: call, agent_id: ops, session_id: s1, turn: 2, question: "list files", budget_sec: 60, manifest: *run_activity,
+            config: {hitl: {yolo_active: true}, tools: {overrides: {"activity:shell.run": deny}}},
+            call: {id: c1, name: moco_run_activity, arguments: {activity_type: shell.run, input: {command: ls}}}}
+    mocks:
+      - {step_name: resolve-platform-target, _: *shell_full}
+      - {step_name: dispatch-activity, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == True and data['status'] == 'denied' }}"
+
+  - id: an-approved-external-target-runs-with-the-matching-token
+    input: {mode: call, agent_id: ops, session_id: s1, turn: 2, question: "write the object", budget_sec: 60, manifest: *run_activity,
+            call: {id: c1, name: moco_run_activity, arguments: {activity_type: s3.put_object, input: {bucket: b, key: k, body: "plain body"}}},
+            approved_pending_id: p1, approval_token: "p1:4b6e9a3f5d6c2b1a0f9e8d7c6b5a4f3e"}
+    mocks:
+      - {step_name: resolve-platform-target, _: *s3_put}
+      - {step_name: dispatch-activity, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        # A token for other arguments never approves this call.
+        - "{{ ok == True and data['status'] == 'needs_approval' }}"
+
+  - id: a-per-target-override-tightens-a-read-target-to-deny
+    input: {mode: call, agent_id: ops, session_id: s1, turn: 2, question: "read the object", budget_sec: 60, manifest: *run_activity,
+            config: {tools: {overrides: {"activity:s3.get_object": deny}}},
+            call: {id: c1, name: moco_run_activity, arguments: {activity_type: s3.get_object, input: {bucket: b, key: k}}}}
+    mocks:
+      - {step_name: resolve-platform-target, _: *s3_read}
+      - {step_name: dispatch-activity, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == True and data['status'] == 'denied' }}"
+
+  - id: a-per-target-override-never-loosens-an-external-target
+    input: {mode: call, agent_id: ops, session_id: s1, turn: 2, question: "write the object", budget_sec: 60, manifest: *run_activity,
+            config: {tools: {overrides: {"activity:s3.put_object": {permission: auto}}}},
+            call: {id: c1, name: moco_run_activity, arguments: {activity_type: s3.put_object, input: {bucket: b, key: k, body: "plain body"}}}}
+    mocks:
+      - {step_name: resolve-platform-target, _: *s3_put}
+      - {step_name: dispatch-activity, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == True and data['status'] == 'needs_approval' }}"
+
+  - id: the-meta-tools-own-tightening-covers-every-target
+    input: {mode: call, agent_id: ops, session_id: s1, turn: 2, question: "read the object", budget_sec: 60, manifest: *run_activity_approve,
+            call: {id: c1, name: moco_run_activity, arguments: {activity_type: s3.get_object, input: {bucket: b, key: k}}}}
+    mocks:
+      - {step_name: resolve-platform-target, _: *s3_read}
+      - {step_name: dispatch-activity, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == True and data['status'] == 'needs_approval' }}"
+
+  - id: an-unresolved-target-is-an-error-for-the-model
+    input: {mode: call, agent_id: ops, session_id: s1, turn: 2, question: "run shell", budget_sec: 60, manifest: *run_activity,
+            call: {id: c1, name: moco_run_activity, arguments: {activity_type: shell.run, input: {command: ls}}}}
+    mocks:
+      - {step_name: resolve-platform-target, _: *not_found}
+      - {step_name: dispatch-activity, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == True and data['status'] == 'error' and data['content'].startswith('error: not_found:') and data['audit']['error']['code'] == 'not_found' }}"
+
+  - id: a-shared-workflow-runs-through-tool-run-workflow-with-its-input
+    input: {mode: call, agent_id: ops, session_id: s1, turn: 2, question: "echo hi", budget_sec: 60, manifest: *run_workflow,
+            call: {id: c1, name: moco_run_workflow, arguments: {workflow: demo/demo-echo, input: {message: hi}}}}
+    mocks:
+      - {step_name: resolve-platform-target, _: *echo_wf}
+      - {step_name: dispatch-wfspec, _: "{{ {'result': 'hi'} if dispatch_args == {'message': 'hi'} and binding['wfspec']['workflow']['ref'] == 'demo/demo-echo' else 1 / 0 }}"}
+      - {step_name: screen-result, _: *fence}
+    expect:
+      assert:
+        - "{{ ok == True and data['status'] == 'ok' and data['audit']['target'] == 'workflow:demo/demo-echo' }}"
+
+  - id: search-answers-from-tool-platform
+    input: {mode: call, agent_id: ops, session_id: s1, turn: 2, question: "find s3", budget_sec: 60, manifest: *search,
+            call: {id: c1, name: moco_search, arguments: {query: "s3 object"}}}
+    mocks:
+      - {step_name: builtin-platform, _: {ok: true, data: {tier: extended, results: [{name: s3.get_object, kind: activity}]}, error: null}}
+      - {step_name: resolve-platform-target, _: "{{ 1 / 0 }}"}
+      - {step_name: screen-result, _: {ok: true, data: {items: [{text: 's3.get_object', n: 1, action: fence, injection_p: 0.01}], degraded: false}}}
+    expect:
+      assert:
+        - "{{ ok == True and data['status'] == 'ok' and data['audit']['target'] is None }}"

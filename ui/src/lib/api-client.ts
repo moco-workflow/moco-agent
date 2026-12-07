@@ -15,9 +15,11 @@ export interface ExecuteOptions {
   enableOtelTrace?: boolean;
   /** Caller cancellation, e.g. an effect cleanup on unmount. */
   signal?: AbortSignal;
-  /** Run under this trace id (with debugMode, its debug events stream to /events/{traceId}). */
+  /** Run under this trace id; its streamed events (`#` variables, activity progress) go to
+   * /events/{traceId}. Streaming is always on and needs no debugMode. */
   traceId?: string;
-  /** Publish the run's debug events (`#` variables) -- what the progress stream reads. */
+  /** Debug mode: enables debug_info mocks and runs child workflows by content. Not needed for
+   * streaming. */
   debugMode?: boolean;
 }
 

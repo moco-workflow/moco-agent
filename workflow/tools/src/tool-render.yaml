@@ -22,7 +22,7 @@
 # A string that starts with `{{`, ends with `}}` and holds one `{{` is one whole
 # expression whatever braces it contains (`{{ {'a': {'b': 1}} }}`), as in the engine;
 # only interpolated strings are split, non-greedily, at `}}`.
-# -- and the whole is wrapped in ONE expression, which the second `#python` pass
+# -- and the whole is wrapped in ONE expression, which the second `|python` pass
 # evaluates in this context. JSON is Python apart from true/false/null, which are
 # bound here as names. A JSON object can never start with `{{` (keys are strings),
 # so the wrapper is the only `{{` in the code and the evaluator keeps its type.
@@ -68,4 +68,4 @@ main:
                          (lambda t: ['', t.strip()[2:-2], ''] if t.strip().startswith(_o) and t.strip().endswith(_c) and t.count(_o) == 1
                                     else re.split(_split, t, flags=re.S))(json.loads(m.group(0)))),
              json.dumps(template)) + ' ' + _c }}
-    - rendered#python#python: "{{ _code }}"
+    - rendered|python|python: "{{ _code }}"
