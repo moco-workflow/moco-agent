@@ -46,6 +46,7 @@ a few extensions on top of the harness. The old `moco-agent` becomes the first s
     - [6.15 Interface layer — `agent-cli`, `agent-admin`](#615-interface-layer--agent-cli-agent-admin)
     - [6.16 Maintenance — offline wfspecs](#616-maintenance--offline-wfspecs)
     - [6.17 Evolution — the `moco-evolve` toolkit, the evolver, `agent-harness-evolve` (phase 4)](#617-evolution--the-moco-evolve-toolkit-the-evolver-agent-harness-evolve-phase-4)
+      - [6.17.7 The personal assistant — a generic agent on the solve ladder](#6177-the-personal-assistant--a-generic-agent-on-the-solve-ladder)
   - [7. System One usage map](#7-system-one-usage-map)
     - [7.1 Where it is used](#71-where-it-is-used)
     - [7.2 `qset.route` questions](#72-qsetroute-questions)
@@ -140,7 +141,7 @@ a few extensions on top of the harness. The old `moco-agent` becomes the first s
 - **New platform facts** P17–P21 (§3), learned by building the walking skeleton: a state machine
   handles one event at a time, so the message queue is Temporal's signal buffer (P17); an entity
   is pinned to its starting package while its sync children are not (P18); a `sync` child's run
-  timeout raises in the parent (P19); the chat activity reports no usage (P20; the claim that
+  timeout raises in the parent (P19); the chat activity's usage gap (P20) is closed (the claim that
   activity timeouts are literals was wrong, F37); package names cannot contain dots and a package needs a main wfspec (P21).
 - **Queue depth by timestamp** (§6.10.2). There is no in-memory queue: `agent-cli` stamps
   `sent_at`, and a message that waited behind two turns is answered `busy`.
@@ -155,7 +156,7 @@ a few extensions on top of the harness. The old `moco-agent` becomes the first s
 **Changes from v3** (review of v3 and its implementation plans; findings are numbered F1–F34
 in `plan-00-overview.md` §6)
 
-- **Simpler for v1.** Router strategies collapse to the built-in classifier pipeline plus
+- **Simpler for v1.** Router strategies collapse to the built-in decision model pipeline plus
   `router.<custom>` (§6.7). Profiles lose the `strategy` field, which is now derived from
   `tools` (§6.8). Session facts are dropped (§6.4). Memory kinds shrink to `profile`, `fact`,
   `lesson`, `episode`, and weight becomes "distinct supporting sessions, decayed" (§6.4.4). HITL
@@ -163,7 +164,7 @@ in `plan-00-overview.md` §6)
   telemetry module is folded into the session and `session-store` (§6.14). `agent-models` is
   merged into `agent-harness-defaults` (§6.1). Only three hook events ship in v1 (§5.4). Contract
   versioning is deferred (§5.5). The generated dispatch tables are dropped: local development runs
-  extensions by name against a deployed dev stage (§5.6). The `decision` role becomes a config
+  extensions by name against a deployed dev stage (§5.6). The `decision` role (now `utility`) becomes a config
   alias that defaults to the `inference` model (§6.2.1).
 - **Tools manager trimmed for phase 2.** No circuit breaker and no per-call `tool_stats` writes
   (§6.9.11). Tool providers move to phase 3, because the platform could not list MCP tools (P14, since
@@ -278,7 +279,7 @@ Each of these is a constraint the design works around. Most were learned the har
 | # | Fact | Consequence |
 | --- | --- | --- |
 | P1 | `openai.chat.completions` supports `tools` / `tool_choice` and returns `tool_calls`. It streams only worker-side. | The agent loop is a workflow state machine around that activity. No token streaming reaches the client. |
-| P2 | There is no embeddings activity. Embedding happens only inside `llama_index.*`, and `index_*` takes URLs, files, sites or repos, never raw text. | Long-term memory cannot be vector-searched in v1. It uses lexical + weight + recency scoring (§6.4.5). Vector recall is phase 3 and needs a new activity (§19). **Resolved (platform, 2026-10-16):** `llama_index.index_texts` (raw texts upserted by id) and `llama_index.delete_docs`; `memory-vector` builds on them (§6.4.5). `llama_index.embed` (2026-11-26) returns vectors directly, with no store. |
+| P2 | Embedding happens through `llama_index.*`: `index_texts` upserts raw texts by id, `delete_docs` removes them, `index_*` also takes URLs, files, sites or repos, and `embed` returns vectors directly, with no store. | Long-term memory recall uses lexical + weight + recency scoring, plus optional vector recall through `memory-vector` (§6.4.5, off by default). |
 | P3 | `builtin.state.*` is key/value with `topic`, `key_pattern`/`topic_pattern` filtering, `limit` and `order_by` (`key`, `last_update_time`, `topic`). There is no search. With `in_global_ns: false` the namespace becomes `<user_id>:<ns>`. | Scope is expressed by namespace, kind by key prefix. Retrieval is list-then-score in an expression, so each scope needs a bounded row count. |
 | P4 | Nothing exposes a Temporal query/update. The only way into a running workflow is an event (`emit_event`, entity start-or-signal). | Synchronous reads (UI) go through `agent-admin` against persist_state, never to the live entity. |
 | P5 | `checkpoint_policy` only works when the `state_machine` *is* the body. | `agent-session`'s body is one state machine. The turn pipeline is states of that same machine. The agent loop is a child, so it may have its own state machine. |
@@ -289,14 +290,14 @@ Each of these is a constraint the design works around. Most were learned the har
 | P10 | The debug SSE feed (`GET /events/{trace_id}`) carries `debug_data` events for `#`-suffixed variables when RabbitMQ is configured. | Optional progress channel (§11.4), never required. |
 | P11 | Secrets are short-lived. Activities take `*_secret_key` and resolve it themselves; `http.request` and `mcp.call_tool` instead take `encrypted_auth_token`, the still-encrypted, short-lived output of `builtin.secret.get`, which carries a static key or an acquired token alike (F49). | Config and definitions store secret *names*, never values. Long-lived entities never cache a secret. |
 | P12 | `typesafe.system_one` answers named `noul` (P(yes)), `choice` (label + per-label probability) and `score` (expected rubric level) questions about a text/JSON `state`. It **cannot generate text**. It runs on the base worker. Laya requires `instructions` on every question. The default timeout is 60s (cold CPU Laya). A malformed request (4xx) fails without retry. | Use it for every decision whose output is a label, a probability or a score. Anything that must *write* still needs a chat model. Only the Decision service calls it (§6.2.3). |
-| P13 | moco **schedules** (Temporal Schedules) run a deployed wfspec by name on a cron or interval, as the user who created the schedule; `builtin.schedule.*` manages them from a workflow (`create` with `if_exists`, `update` keeps the paused state). Each fire resolves the deployed version afresh. Until 2026-10-15 there was no scheduler. | Each offline job is one schedule, installed by `agent-schedules` at deploy (§6.16). No harness entity, timer or state row. |
-| P14 | `mcp.list_tools` lists a server's tools (all pages, optional `include` filter) with each tool's schemas, a per-tool `hash` over name, description and input/output schema, and a snapshot `hash` over the listing. It raises on connection/protocol errors. *(Was: no tool-listing activity.)* | Tool providers can import and detect drift without parsing schemas in expressions: compare hashes. They stay in phase 3 by scheduling, not by a platform gap (§6.9.4). |
-| P15 | `builtin.state.set_state` has **no compare-and-set**. | A status check followed by a write races with any other writer. Rows are written by one live writer where possible, keys are deterministic so re-runs are idempotent, and background jobs only touch rows of retired sessions (§4.3). |
+| P13 | moco **schedules** (Temporal Schedules) run a deployed wfspec by name on a cron or interval, as the user who created the schedule; `builtin.schedule.*` manages them from a workflow (`create` with `if_exists`, `update` keeps the paused state). Each fire resolves the deployed version afresh. | Each offline job is one schedule, installed by `agent-schedules` at deploy (§6.16). No harness entity, timer or state row. |
+| P14 | `mcp.list_tools` lists a server's tools (all pages, optional `include` filter) with each tool's schemas, a per-tool `hash` over name, description and input/output schema, and a snapshot `hash` over the listing. It raises on connection/protocol errors. | Tool providers import and detect drift without parsing schemas in expressions: they compare hashes (§6.9.4). |
+| P15 | ~~`builtin.state.set_state` has no compare-and-set.~~ **Resolved (platform, 2026-12-08):** every write bumps a row `version` (`get_state_with_ts` returns it), and `set_state` takes `expected_version` (0 = create only) and answers a mismatch with `{ok: false, code: conflict}`. | Rows with two possible writers are written by compare-and-set with a bounded re-read/re-merge retry: memory items (`memory-store`) and config tier rows (`agent-config`). Entity-owned rows keep the one-live-writer rules, deterministic keys keep re-runs idempotent, and background jobs only touch rows of retired sessions (§4.3). |
 | P16 | `wait_for.event.match_expression` filters events by their data. | `agent-cli` waits for the `agent_answer` carrying its own `message_id` (§6.10.2). Verified in phase 0 (`tests/fixtures`). |
 | P17 | A state machine reads its next event only after the current transition chain (on_enter + automatic transitions) has finished. Automatic chains also refuse to revisit a state. | An event that arrives mid-turn waits in Temporal's signal buffer: there is no state in which a turn could enqueue it. Queue depth is enforced from timestamps (§6.10.2), and every turn starts from `idle`. |
-| P18 | A wfspec name resolves to its whole **package**, which stays loaded for the life of the workflow, across continue-as-new too. `sync` / `async` / `detached` children are started as `<package>/<wfspec>` and resolved afresh. | An entity and its `inline` children run the package version they started with; its `sync` children run the deployed one. Upgrade-on-idle compares package versions (§4.3), and contracts between harness wfspecs stay backward compatible within a major. |
+| P18 | A wfspec name resolves to its whole **package**, which stays loaded for the life of the workflow, across continue-as-new too. `sync` / `async` / `detached` children are started as `<package>/<wfspec>` and resolved afresh. | An entity and its `inline` children run the package version they started with; its `sync` children run the deployed one. A redeploy reaches an entity at its next idle stop (§4.3), and contracts between harness wfspecs stay backward compatible within a major. |
 | P19 | A `sync` child that exceeds its run timeout (`options.retry_policy.timeout_sec`), or fails to start at all (e.g. an unresolvable name), raises in the **parent**, at the task that called it. | Every budgeted `sync` call carries `on_error: {catch: true}` on that task (`run-profile`), which catches the parent-side error too, so a slow profile cannot fail the session entity. (DSL v1's `catch_exception` covered only errors inside the child, which needed an inline guard function.) |
-| P20 | `openai.chat.completions` returns only the assistant message: no `usage`, no `finish_reason`, and `tool_choice` cannot be templated. (The v4 draft also said an activity's `retry_policy.timeout_sec` must be an integer literal. **Wrong** -- checked 2026-10-16: every `retry_policy` field takes an expression, and Temporal enforces the evaluated value; `max_attempts` too.) | `llm-invoke` estimates tokens (chars / 4, flagged `estimated`) and cannot bound its own call; the caller's `sync` run timeout is the bound. Tool-calling (phase 2) needs one literal `tool_choice` variant per value. |
+| P20 | **Resolved 2026-12-08.** `openai.chat.completions` returns the assistant message plus `finish_reason` and the endpoint's `usage` (`null` when it reports none), and `tool_choice` takes an expression (the schema generator now gives every enum field an expression form). (Every activity `retry_policy` field, `timeout_sec` and `max_attempts` included, takes an expression; Temporal enforces the evaluated value.) | `llm-invoke` reports real token counts when every completed request reported usage, else estimates (chars / 4, flagged `estimated`). It passes `tool_choice` through and bounds each request by its `timeout_sec`. |
 | P21 | Package names allow only letters, digits, `-` and `_`, and a package must contain a wfspec named after it. A bare name outside the caller's loaded packages is looked up as a package name. | Agent packages are `agent-<agent_id>` with a main `agent-<agent_id>` and the definition `agent.<agent_id>`, loaded package-qualified (§17). |
 
 ---
@@ -314,7 +315,7 @@ the orchestrator, which calls into every layer.
 | **Orchestration** | Session runtime & turn pipeline (6.10) | `agent-session`, `session-store`, `conversation-compactor` | entity state machine |
 |  | HITL manager (6.11) | `hitl` | row state machine |
 |  | Job manager (6.12) | `job-manager`, `job-store` | row state machine + detached entities |
-| **Agent** | Query router (6.7) | `query-router` | classifier pipeline |
+| **Agent** | Query router (6.7) | `query-router` | decision model pipeline |
 |  | Agent loop (6.8) | `agent-loop` | state machine (child) |
 |  | Context manager (6.6) | `context-builder`, `context.<custom>` | function |
 |  | Memory manager (6.4) | `memory`, `memory-store`, `memory-curator` | facade + store + detached job |
@@ -395,7 +396,12 @@ implementation, where three copies of the session key layout drifted apart.
   status first. An illegal transition returns `ok: false, code: invalid_state`, never a silent
   overwrite.
 
-**Concurrency (P15).** The status check is not atomic. Three rules make that safe enough:
+**Concurrency (P15).** Where a row has two possible writers, its owner writes it by
+**compare-and-set**: read with `get_state_with_ts` (value + storage `version`), plan the new
+row, `set_state` with `expected_version`, and on `code: conflict` re-read and re-plan, at most
+`cas_attempts` (3) times, then return `ok: false, code: conflict` (retryable). Memory items
+(`memory-store`, curator vs. `remember`) and the config tier rows (`agent-config` save/reset)
+do this. Status checks on entity-owned rows are still not atomic; three rules keep those safe:
 
 - A row has **one live writer**: the session entity for its own session rows, the job entity for
   its job row. Other callers send that writer an event instead of writing the row themselves.
@@ -419,9 +425,7 @@ implementation, where three copies of the session key layout drifted apart.
   migrated, and a redeploy of any harness package reaches a session at its next idle stop. The
   user's next `session-housekeep` (§6.16) retires the row once it is idle past
   `retire_after_idle_sec`; a throwaway
-  session still retires itself, at the same tick. (Until 0.11 the entity instead probed the
-  deployed `agent-harness` version on every tick with `deployed-version` and ended when it
-  differed; one probe could not cover a harness split into packages.)
+  session still retires itself, at the same tick.
 - `sync` children are *not* pinned (P18), so during the window before an old entity upgrades it
   may call a newer `agent-loop`. Contracts between harness wfspecs therefore stay backward
   compatible within a major version.
@@ -455,7 +459,7 @@ implementation, where three copies of the session key layout drifted apart.
 | **Prompt / question set** | `render` output (6.3) | `prompt.<name>` / `qset.<name>` wfspec | prompt manager (by name; override by version) | catalog (6.3.3) |
 | **Guard check** | check contract (6.13) | `guard.<name>` wfspec | agent definition `guard.checks` | 4 built-ins |
 | **Hook** | hook contract (5.4) | `hook.<name>` wfspec | agent definition `hooks` | none |
-| **Router** | router contract (6.7.2) | `router.<name>` wfspec | agent definition `router.custom` | the classifier pipeline (6.7.3) |
+| **Router** | router contract (6.7.2) | `router.<name>` wfspec | agent definition `router.custom` | the decision model pipeline (6.7.3) |
 | **Memory type** | memory item schema (6.4.3) | data: kind + extraction hint | agent definition `memory.long_term.kinds` | `profile`, `fact`, `lesson`, `episode` |
 
 Deliberately **not** extension points in v1:
@@ -483,12 +487,12 @@ output:
     persona_prompt: persona.moco        # prompt name; composed into prompt.system.base
     models:                             # role defaults for this agent (§6.2.1)
       inference:  {provider: deepseek, model: deepseek-v4-pro, ...}
-      decision:   null                  # optional; null = use inference with a low max_tokens
-      classifier: {provider: typesafe, model: typed-decisions}
+      utility:    null                  # optional; null = use inference with a low max_tokens
+      decision: {provider: typesafe, model: typed-decisions}
       embedding:  {model_name: nomic-embed-text, ...}
     router:
       slash: {/rag: rag, /tools: react, /claude: claude}   # fast paths (§6.7.3)
-      classifier: true                  # false = fast paths + default_profile only
+      decision: true                  # false = fast paths + default_profile only
       default_profile: chat
       custom: null                      # or router.<name> (§6.7.2)
     profiles: [chat, rag, react, memory, claude, builder]   # library names or agent-local ids
@@ -622,8 +626,9 @@ by `task_name` (§18). There are no generated dispatch tables to keep in sync.
 changes against the model catalog and the extension registry. It is the only reader and writer
 of the `config` rows: **one row per tier** (`{schema_version, version, sections}`), not one per
 section, so a resolve reads two rows instead of listing and fetching every section
-(`list_states` returns keys only). Concurrent saves of different sections are last-write-wins
-(no compare-and-set, P15), which is acceptable for config. `reset` writes an emptied row with
+(`list_states` returns keys only). A save merges its patch into the tier row as stored *at write
+time* and writes it by compare-and-set (P15, §4.3), so concurrent saves of different sections
+both land; a save that keeps losing the race returns `code: conflict`. `reset` writes an emptied row with
 `version + 1` rather than deleting it, so `config_version` never repeats.
 
 #### 6.1.1 Tiers
@@ -641,7 +646,7 @@ harness defaults  <  agent definition  <  agent global (ns agent.<id>)  <  user 
   | harness defaults | everything |
   | agent definition | everything |
   | agent global | everything except `agent_id`, `harness`, `access.namespace_admins`; admin only |
-  | user | per model role (inference, decision, classifier, embedding): provider, model, `base_url` (http/https) and secret name — a catalog pick or custom; for inference and decision also `max_tokens` (1–100000) and `temperature` (0–2), for embedding `embed_dim`; not the classifier's `enabled` / `timeout_sec`; `persona_text` (≤ 2000 chars), profile *disable*, tool permission *tighten* |
+  | user | per model role (inference, utility, decision model, embedding): provider, model, `base_url` (http/https) and secret name — a catalog pick or custom; for inference and utility also `max_tokens` (1–100000) and `temperature` (0–2), for embedding `embed_dim`; not the decision model's `enabled` / `timeout_sec`; `persona_text` (≤ 2000 chars), profile *disable*, tool permission *tighten* |
   | session | `models.inference.model`, `models.inference.temperature`, profile *disable* |
 
   Profile *disable* is the list `disabled_profiles`; the router's `default_profile` can never be
@@ -657,9 +662,13 @@ harness defaults  <  agent definition  <  agent global (ns agent.<id>)  <  user 
   catalog-only). On `resolve`, a *catalog* pick (a catalog model with no `base_url` or one of
   its provider's `base_urls`) from another provider brings that provider's `provider`,
   `apikey_secret_key` and endpoint; from the same provider the agent tier's endpoint and key
-  stay unless a catalog endpoint was picked; an embedding pick brings `embed_dim`. A secret
-  name set by the user wins. A *custom* pick stands as typed. Accepted risk (2026-10-09): an
-  inherited secret can reach a URL a user typed, and a user can point their own classifier
+  stay unless a catalog endpoint was picked; an embedding pick brings `embed_dim`. A model id
+  may sit under several providers (a vendor and a gateway such as `opencode`, which serves the
+  same models behind its own endpoint): the pick resolves to the provider whose `base_urls`
+  hold the picked endpoint, else the picked `provider`, else the role's current provider,
+  else the first listed. Such duplicates keep the same capability flags, since `validate`
+  checks capabilities by model id. A secret name set by the user wins. A *custom* pick stands as typed. Accepted risk (2026-10-09): an
+  inherited secret can reach a URL a user typed, and a user can point their own decision model
   anywhere (their own sessions only). A null model or `base_url` anywhere means the worker's
   environment default.
 
@@ -681,7 +690,7 @@ harness defaults  <  agent definition  <  agent global (ns agent.<id>)  <  user 
 `agent-harness-defaults` is one data-only wfspec holding the harness defaults tier *and* the
 curated provider catalog (`models:` endpoint, models, capabilities: `tools`, `json_mode`,
 context window). A role config that names a model without the required capability is rejected:
-the `decision` role (or `inference`, when `decision` is null) needs `json_mode`, and `inference`
+the `utility` role (or `inference`, when `utility` is null) needs `json_mode`, and `inference`
 needs `tools` if any enabled profile has `tools`.
 
 ---
@@ -695,19 +704,24 @@ Code never names a model. It names a **role**:
 | Role | Activity | Used for | Why separate |
 | --- | --- | --- | --- |
 | `inference` | `openai.chat.completions` | Answers, loop steps | Quality |
-| `classifier` | `typesafe.system_one` | Every label/probability/score decision (§7) | Fast, typed, no JSON parsing |
-| `decision` | `openai.chat.completions` | Short **text**: query rewrite, summaries, memory extraction and merge, titles. Fallback for `classifier`. | Cheap; < 15s. **Optional alias**: when unset, it resolves to the `inference` model with a low `max_tokens` (default 600). An agent sets it only when a cheaper model is worth one more thing to configure. |
+| `decision` | `typesafe.system_one` | Every label/probability/score decision (§7) | Fast, typed, no JSON parsing |
+| `utility` | `openai.chat.completions` | Short **text**: query rewrite, summaries, memory extraction and merge, titles. Fallback for `decision`. | Cheap; < 15s. **Optional alias**: when unset, it resolves to the `inference` model with a low `max_tokens` (default 600). An agent sets it only when a cheaper model is worth one more thing to configure. |
 | `embedding` | `llama_index.*` | Indexing and querying pgvector sources | Must match the index |
 | `claude_agent` | `claude_agent.query` | `kind: wfspec` profiles that wrap claude | Different worker and cost model |
+
+The names follow the job. Decisions (labels, probabilities, scores) belong to the `decision`
+role, System One; `utility` writes short text and only stands in for the decision model when it
+is unavailable. (Harness 0.19 renamed the old `decision` role `utility`, because the name read as the classifier's
+job; 0.20 renamed `classifier` to `decision`.)
 
 A profile states the roles it needs (`loop.model_role`). `agent-registry` checks at load time
 that those roles are configured.
 
-**Classifier: off unless stated (F70).** `decide` calls System One only when
-`models.classifier.base_url` is set, or `models.classifier.worker_default: true`. That flag is
+**Decision model: off unless stated (F70).** `decide` calls System One only when
+`models.decision.base_url` is set, or `models.decision.worker_default: true`. That flag is
 the agent-tier admin's statement that the worker's `TYPESAFE_DEFAULT_BASE_URL` names a
-self-hosted classifier (moco-systemone). Left unstated, the activity would fall back to the
-hosted TypeSafe API, so the classifier is treated as unavailable and each caller's fallback
+self-hosted decision model (moco-systemone). Left unstated, the activity would fall back to the
+hosted TypeSafe API, so the decision model is treated as unavailable and each caller's fallback
 applies.
 
 #### 6.2.2 LLM gateway — `llm-invoke`
@@ -728,9 +742,10 @@ The only caller of `openai.chat.completions`.
   loudly as misconfiguration; a missing secret or a missing endpoint variable also maps to
   `auth`. The activity task catches its own failure with `on_error: {catch: true}` and the
   error is shaped from what it leaves behind.
-- Emits a `usage#` record (§6.14). The activity reports no usage (P20), so `tokens_in` /
-  `tokens_out` are estimated (chars / 4) and flagged `estimated: true`; `finish_reason` is
-  null.
+- Emits a `usage#` record (§6.14). `tokens_in` / `tokens_out` are the activity's reported
+  `prompt_tokens` / `completion_tokens`, summed over the requests that completed, when every one
+  of them reported usage (P20); otherwise they are estimated (chars / 4) and flagged
+  `estimated: true`. `finish_reason` is the final request's.
 - `timeout_sec` bounds every model request: the call's, else `models.<role>.timeout_sec`, else
   100 s. The agent loop passes what is left of its budget, so a slow model is a clean `error`
   result (the turn still persists with its apology), not a killed profile run.
@@ -742,7 +757,7 @@ so callers never know which backend answered.
 
 | Mode | In | Out |
 | --- | --- | --- |
-| `decide` | `qset, variables, classifier_config, fallback: llm\|default\|none, default?, timeout_sec?` | `{choices, nouls, scores, confidence, keymap, decided_by, model, usage, elapsed_ms}` |
+| `decide` | `qset, variables, decision_config, fallback: llm\|default\|none, default?, timeout_sec?` | `{choices, nouls, scores, confidence, keymap, decided_by, model, usage, elapsed_ms}` |
 | `decide_many` | `qset, items: [variables], ...` | `{results: [...]}` (one call per item, in a parallel `loop`) |
 
 - Keys come back already mapped through the qset's `keymap` (§6.3.2).
@@ -752,8 +767,8 @@ so callers never know which backend answered.
 
 | Condition | `fallback: llm` | `fallback: default` | `fallback: none` |
 | --- | --- | --- | --- |
-| `classifier.enabled: false`, or no `base_url` and no `worker_default` (§6.2.1) | decision model | `default` | `ok: false` |
-| timeout / 5xx after retries | decision model | `default` | `ok: false` |
+| `decision.enabled: false`, or no `base_url` and no `worker_default` (§6.2.1) | utility model | `default` | `ok: false` |
+| timeout / 5xx after retries | utility model | `default` | `ok: false` |
 | 4xx (malformed question set) | **raise** (bug) | **raise** | **raise** |
 | answer outside the offered labels | that question → its default | same | same |
 
@@ -761,7 +776,7 @@ The LLM fallback renders the same question set through `prompt.decide.fallback`,
 questions into a JSON schema with the same `{nouls, choices, scores}` shape. Thresholds are tuned
 against System One only.
 
-Retry: `classifier.timeout_sec` (default 10) × 1 attempt on the synchronous path, which covers
+Retry: `decision.timeout_sec` (default 10) × 1 attempt on the synchronous path, which covers
 a 10-question call (~2.9 s p50 on hosted TypeSafe, M1) with room for a slow one. Offline
 callers use 30s × 2. The activity default of 60s × 3 suits only the cold-start case.
 
@@ -779,7 +794,7 @@ A first-time user must learn what to set up from the agent, not from a generic a
     - `no_secret_name`, `secret_missing`
     - `env_default`: model or endpoint null, so it rests on the worker's
       `MOCO_LLM_DEFAULT_*`, which a wfspec cannot see. It reports `unknown`, not `ready`.
-    - `classifier_unset`, `classifier_disabled`
+    - `decision_unset`, `decision_disabled`
   - **When embedding is checked:** only when the agent searches knowledge (`rag`,
     `knowledge.sources`) or vector recall is on.
   - **`ready` is false only on `missing`.**
@@ -851,7 +866,7 @@ keymap}`. Rules, learned from `query-analyzer`:
 - **Positional keys** (`domain_0`, `tool_3`) with a `keymap` returned beside them. A name can
   then never collide with a fixed key, and an unknown name can never be selected.
 - A choice label's description is the model's whole definition of it. Word it against the
-  classifier's known failure, e.g. "CREATE a workflow, not a question ABOUT workflows".
+  decision model's known failure, e.g. "CREATE a workflow, not a question ABOUT workflows".
 - Offer a label only when it is legal. The caller still re-validates every answer.
 - Every question has `instructions` (P12). Keep `state` small: latency depends on it.
 - **The state is the thing being judged.** Many questions about *one* state work (the router's
@@ -1047,13 +1062,13 @@ when the router's `states_preference` signal fires. The session passes the excha
 1. gate       qset.memory.gate (System One), ONE REQUEST PER EXCHANGE (F44) via decide_many:
                 worth_remembering noul, kind choice (the agent's kinds), user_stated noul
               keep: worth_remembering ≥ decisions.memory.gate_min_p AND
-                    (grounded_p ≥ threshold OR user_stated ≥ 0.5); classifier down → keep none
+                    (grounded_p ≥ threshold OR user_stated ≥ 0.5); decision model down → keep none
               none kept → stop. No chat-model call.
 2. pre-match  per kept exchange: lexical candidates (same kinds, word/tag overlap) ≤ 10 from
               the user scope; qset.memory.match, one request per exchange (the exchange is
               the state, same_<i> / conflict_<i> nouls about candidate i)
               same ≥ same_min_p → add evidence to that item; the exchange is consumed
-3. extract    only the exchanges left: prompt.memory.extract (decision role):
+3. extract    only the exchanges left: prompt.memory.extract (utility role):
               [{kind, title, text, tags}] ≤ 5; always user scope; tombstoned dropped;
               conflict_<i> ≥ conflict_min_p on the source exchange → saved conflicted
 4. write      memory-store save (deterministic keys → re-run is idempotent)
@@ -1073,7 +1088,7 @@ dropped: a refinement is stored as `new` with the same tags, and recall ranks th
 one first. Most batches end at step 1, and a duplicate never reaches a chat model.
 
 **Episodes** (phase 3). On retire, `record_episode` starts the detached `memory-episode`, which
-runs `prompt.episode.digest` (decision role) over the session title, the rolling summary and the
+runs `prompt.episode.digest` (utility role) over the session title, the rolling summary and the
 recent exchanges: `{title, summary, topics (→ tags), outcomes, open_items}`. It is stored as a
 `kind: episode` item (text = summary + outcomes + open items, unpinned, evidence `learned`), one
 per session under `mem:episode:s-<hash of the session id>`, so a session that wakes and retires
@@ -1298,10 +1313,10 @@ pipeline:
 
 | v3 strategy | v4 equivalent |
 | --- | --- |
-| `rules` | `router.classifier: false`: fast paths, then `default_profile` |
+| `rules` | `router.decision: false`: fast paths, then `default_profile` |
 | `fixed` | only one profile available: the pipeline skips classification (`decided_by: only_profile`) |
 | `llm` | `decide`'s own `fallback: llm`, which renders `qset.route` through `prompt.decide.fallback` (§6.2.3) |
-| `classifier` | the pipeline |
+| `decision` | the pipeline |
 
 A custom router's output, like the pipeline's, is re-validated by `query-router`: an
 unavailable profile → the default, an unknown source → dropped, pending labels without a pending
@@ -1315,7 +1330,7 @@ action → ignored.
      action payload (UI approve/reject)  → pending_reply
      slash command from router.slash     → that profile (if available)
      exactly one available profile       → that profile
-     router.classifier: false            → default_profile
+     router.decision: false            → default_profile
 2. classify: decide(qset.route, fallback: llm) — ONE System One call (§7.2);
    both backends down → default_profile
 3. interpret (set task):
@@ -1325,7 +1340,7 @@ action → ignored.
      clarify   = scores.ambiguity ≥ clarify_min_score AND confidence.route < min_confidence
      tags      = tokens(message) ∩ tag_vocabulary (tags from tools and memory items)
 4. rewrite, only if nouls.needs_context ≥ threshold AND profile.needs_rewrite:
-     llm-invoke(decision, prompt.rewrite) → rewritten_query (15s, 1 attempt; failure → original)
+     llm-invoke(utility, prompt.rewrite) → rewritten_query (15s, 1 attempt; failure → original)
 5. clarify text: templated "Do you want me to <A> or <B>?" from the top-2 route probabilities,
    using each profile's route_description (and source description when the two differ only
    by source). No chat-model call.
@@ -1339,7 +1354,7 @@ Two measured adjustments (plan-09 §8, F45). A profile that requires sources but
 history, a deictic message ("its", "that", "the second one", a leading "and") counts as
 needing context even when the `needs_context` noul says no: on local Laya that noul could not
 tell follow-ups from self-contained questions. Thresholds (`decisions.route.*`) are provisional
-until the classifier evaluation (§18).
+until the decision model evaluation (§18).
 
 ---
 
@@ -1371,7 +1386,7 @@ pending_action:   null | {kind, summary, detail, expires_in_sec}
 job_request:      null | {wfspec, input}   # status async_started; the session starts the job (§6.12)
 handoff:          null | {profile, reason}
 used_memory:      [key]
-usage:            {llm_calls, classifier_calls, tool_calls, tokens_in, tokens_out, elapsed_ms}
+usage:            {llm_calls, decision_calls, tool_calls, tokens_in, tokens_out, elapsed_ms}
 trace:            {steps: [...], ...}
 ```
 
@@ -1438,7 +1453,8 @@ first as a `kind: wfspec` profile.
 observing → thinking` is one state, `stepping`, holding a sequential loop over the steps left
 (think / act / observe per iteration, `break` on an answer or a suspension). `selecting` runs once
 per turn; `read_artifact` joins the offer when a result was truncated. `answering` omits the tools
-instead of sending `tool_choice: none` (F37: it must be a literal).
+rather than sending `tool_choice: none` (either works since P20 was resolved; omitting keeps the
+request smaller).
 
 **Grounding.** `passages`: `grounded = passages > 0 and grounded_p ≥ threshold`. `tool_results`:
 `grounded = any tool returned ok`. `none`: `false`. Below the threshold the answer is kept with a
@@ -1854,8 +1870,8 @@ They live in the `harness-builtin` toolset, which an agent opts into like any ot
   last error. Nothing writes `tool_stats` per call, so concurrent sessions never contend on a
   shared row.
 - **No circuit breaker in v1.** A failing tool already returns its error to the model, which can
-  try another way. v3's breaker needed a shared, per-call counter, which persist_state cannot keep
-  accurately under concurrency (P15). If the rollup shows a tool failing persistently, an admin
+  try another way. v3's breaker needed a shared, per-call counter: compare-and-set (P15) could keep it
+  exact, but every call of every session would contend on one row. If the rollup shows a tool failing persistently, an admin
   disables it; an automatic disable driven by the rollup can come later.
 - **Rejection signal**: a tool rejected in most approval prompts is flagged in the usage report.
   Its description is probably making the model call it at the wrong time.
@@ -1873,7 +1889,7 @@ They live in the `harness-builtin` toolset, which an agent opts into like any ot
 - Activity-provider tools with fixed input (`merge_args` and a non-empty `input_template`) are
   excluded too: claude would get the raw activity without the admin's fixed values.
 - **Workflow tools are not bridged yet (F75).** Phase 4 needs them, so the builder can call
-  `evolve.validate` / `evolve.test` (§6.17.2). The `moco_tools` bridge maps activities, so a
+  `evolve.validate` / `evolve.run_tests` (§6.17.2). The `moco_tools` bridge maps activities, so a
   `workflow` tool goes through `builtin.execute_workflow` (or an equivalent MCP tool), running as
   the caller, and only when `auto` and credential-free, like the others.
 
@@ -2037,7 +2053,7 @@ to every profile.
 # ns <uid>:agent.<id>.sessions; every row carries schema_version
 session:<sid>:meta      {title, status, throwaway, created_at, updated_at, turn_count, config_overrides,
                          pending_action_id, jobs, last_route, last_curated_turn, usage, config_version}
-session:<sid>:turns     [{turn, message_id, role, content, route, sources, status, ts}]   # display transcript
+session:<sid>:turns     [{turn, message_id, role, content, route, sources, status, pending_kind, ts}]   # display transcript; pending_kind (tool_call | user_input) on a needs_approval answer
 session:<sid>:context   {summary, summary_upto_turn, summary_degraded, recent}    # conversation memory
 session:<sid>:toolcalls [{turn, tool, version, args_hash, status, approved_by, grant_used, elapsed_ms, ts}]
 session:<sid>:feedback:<turn> {rating, comment, source: explicit|implicit, used_memory}
@@ -2056,7 +2072,7 @@ session:<sid>:feedback:<turn> {rating, comment, source: explicit|implicit, used_
 | `rename` | … | — |
 | `delete` | `session_id` | `{deleted_keys, retired_memory}`: also `memory retire_by_session`, `hitl cancel`, `job-manager cancel` |
 
-**Title**: after the first delivered turn, `prompt.session.title` (decision role) runs detached;
+**Title**: after the first delivered turn, `prompt.session.title` (utility role) runs detached;
 until then the title is the first message clamped to 60 chars.
 
 #### 6.10.5 Usage, cost limits and feedback
@@ -2081,7 +2097,7 @@ This replaces v3's separate telemetry module (§6.14).
   `decisions.feedback.implicit_enabled` is true (default false, open question 8), and is never
   shown as the user's own feedback.
 - **Report**: `agent-admin usage_report` groups `meta.usage` by agent, user, profile or role, and
-  flags a degraded classifier when `llm` + `default` decisions exceed a threshold.
+  flags a degraded decision model when `llm` + `default` decisions exceed a threshold.
 
 #### 6.10.6 Conversation compaction — `conversation-compactor` (detached)
 
@@ -2242,7 +2258,7 @@ sets, cheap enough to run every turn.
 | Check | In | Out | How | Used in |
 | --- | --- | --- | --- | --- |
 | `access authorize` | `action, resource, scope, definition_access` | `{allow, reason}` | deterministic: `access.*`, guest rules, admin list | every owner's write modes; profile `requires` |
-| `check_input` | `message, is_guest` | `{allow, flags, injection_p, harmful_p, reason, degraded}` | `qset.guard.input` (`injection`, `harmful` nouls), off by default (`guard.input_check`); blocks at `decisions.guard.input_block_p`; **fails open** (classifier down → allow, degraded: refusing every message in an outage would take the agent down, and fencing still holds) | `preparing` |
+| `check_input` | `message, is_guest` | `{allow, flags, injection_p, harmful_p, reason, degraded}` | `qset.guard.input` (`injection`, `harmful` nouls), off by default (`guard.input_check`); blocks at `decisions.guard.input_block_p`; **fails open** (decision model down → allow, degraded: refusing every message in an outage would take the agent down, and fencing still holds) | `preparing` |
 | `run_checks` | `checks, question, answer, passages` | `{answer, grounded_p, answered_p, blocked, reason, verdicts}` | `check_output` plus `guard.<name>` extensions (sync, 5 s): annotate / redact / block, never loosen | loop `checking`, when `output_checks` lists an extension |
 | `screen_content` | `items, source: passage\|tool` | `{items: [{text, injection_p, action: fence\|replace}], degraded}` | `qset.guard.content`: **one request per item** (§6.3.2), in parallel. Every item's fence tags are neutralised and it is fenced; `≥ threshold` → replaced by a notice | loop `retrieving` / `observing` |
 | `check_tool_call` | `question, tool: {name, description, side_effects}, arguments` | `{escalate, overreach_p, degraded}` | `qset.guard.tool` (one `overreach` noul), for `auto` tools with any side effect but `none` when `guard.checks` lists it; escalates at `decisions.guard.tool_escalate_p`; can only tighten | `tool-executor` |
@@ -2316,9 +2332,9 @@ no side-effecting tools, no feedback, nothing recorded in memory. Writes to agen
 need an admin (`access.admin_user_ids` or a namespace admin). Memory poisoning: chats never write the `agent` scope; support
 counts distinct sessions, not repetitions; promotion needs 3 users and an admin.
 
-**Failing closed.** Classifier down: `screen_content` → keep + fence; `check_tool_call` →
+**Failing closed.** Decision model down: `screen_content` → keep + fence; `check_tool_call` →
 escalate to approval; `check_output` → `grounded_p = null`, not curated. Fencing, `approve`
-defaults and excluding `approve` tools from claude are always on, whatever the classifier says.
+defaults and excluding `approve` tools from claude are always on, whatever the decision model says.
 
 ---
 
@@ -2452,9 +2468,9 @@ provider into toolset `moco-evolve`:
 | ~~`evolve.search_capabilities`~~ | dropped: `moco_search` (§6.9.13, toolset `moco-platform`) covers activities and shared workflows; an embedding ranking (§6.17.5) can replace its word overlap later | — | — |
 | `evolve.read_package` | `builtin.deploy.package.get_files` | read | auto |
 | `evolve.validate` | `builtin.wfspec.validate` (platform P-1: structure, static rules, activity references) | read | auto |
-| `evolve.test` | `sys.run_test` (unit / integration suites as content) | read | auto |
+| `evolve.run_tests` | `sys.run_test` (unit / integration suites as content) | read | auto |
 | `evolve.eval` | `eval-run` (§6.17.6) | read | auto |
-| `evolve.build` | the builder (`claude_agent.query`, devkit plugins), given `evolve.validate` / `evolve.test` as tools; async (`tool-job`) | write | approve |
+| `evolve.build` | the builder (`claude_agent.query`, devkit plugins), given `evolve.validate` / `evolve.run_tests` as tools; async (`tool-job`) | write | approve |
 | `evolve.publish` | `sys.deploy.package.publish` (version bump; `manifest.tools` / `.schedules` / `.workflows` built by the server, P-2; provenance `manifest.origin {agent_id, user_id, proposal_id}`), private to the caller; harness gates for `agent-harness*` targets (§6.17.4) | write | approve |
 | `evolve.release` | `sys.deploy.package.release` `deploy` / `add_targets` / `remove_targets` | write | approve |
 | `evolve.register` | `tool-provider update`: add to `import.include` and a toolset | write | approve |
@@ -2491,7 +2507,7 @@ Triggers:
 - **events**: a probation failure or an eval regression starts a task turn the same way.
 
 Claude profiles must receive `workflow` tools for the builder to call `evolve.validate` /
-`evolve.test` itself; today they get only `activity` and `mcp` tools (§6.9.12, F75).
+`evolve.run_tests` itself; today they get only `activity` and `mcp` tools (§6.9.12, F75).
 
 #### 6.17.3 Capability lifecycle and levels
 
@@ -2503,7 +2519,9 @@ Claude profiles must receive `workflow` tools for the builder to call `evolve.va
 ```
 
 Provenance travels in the package `manifest`: `origin` (user / scan / repair), `proposal_id`,
-`evidence`, `eval_summary`, `stage`. Agent-built packages are named `agent-<id>-x-<name>`.
+`evidence`, `eval_summary`, `stage`. Agent-built packages are named `ax-<id>-<name>` (F82: an
+`agent-` prefix would put them under `tool-platform`'s `excluded_package_prefixes`, so
+`moco_search` would never list them; `evolve.publish` enforces the prefix).
 
 | Level | What evolves | How | Autonomy |
 | --- | --- | --- | --- |
@@ -2521,9 +2539,9 @@ Provenance travels in the package `manifest`: `origin` (user / scan / repair), `
   1. **harness-lint**: the "rules that must not be broken" (`moco-agent/CLAUDE.md`) as checks: layering
      (§4.1), one owner per key layout, the call envelope, no model call outside `llm-invoke` / `decide`,
      `schema_version` on rows, no secret values, the `check-packages.py` ref rules;
-  2. the suites of every touched package (`evolve.test`);
+  2. the suites of every touched package (`evolve.run_tests`);
   3. the conformance kit;
-  4. the answer and classifier evals: no regression, and a gain on the proposal's target metric;
+  4. the answer and decision model evals: no regression, and a gain on the proposal's target metric;
   5. a canary by deploy targeting (an eval user, then a canary group; sessions pick the change up at
      their idle stop, §4.3);
   6. promote;
@@ -2534,7 +2552,7 @@ Provenance travels in the package `manifest`: `origin` (user / scan / repair), `
   deployed packages never drift from the repository. This needs a git-host tool (open question 18).
 - **First targets**:
   - F63 thresholds (`decisions.memory.same_min_p`, the router preference threshold) tuned from the
-    plan-18 step-9 classifier eval, which the agent runs itself;
+    plan-18 step-9 decision model eval, which the agent runs itself;
   - F46: keep `check_output` only if it separates;
   - prompt wordings A/B tested by canary;
   - failure clusters (F69-style) turned into repairs.
@@ -2544,7 +2562,7 @@ Provenance travels in the package `manifest`: `origin` (user / scan / repair), `
 Stateless vectors for arbitrary text (≤ 500 per call, `normalize` for cosine = dot product, tagged
 `premium`). Cosine similarity runs in a `set` with `np`. **Embeddings retrieve, cluster and
 pre-filter; every label / score decision still goes to System One** (§7): embed to narrow the
-candidates, confirm with `decide`. That also takes load off the CPU classifier (F46). Model:
+candidates, confirm with `decide`. That also takes load off the CPU decision model (F46). Model:
 `models.embedding`. Caches are keyed by model and listing hash, and re-embedded when either changes.
 
 Uses:
@@ -2560,19 +2578,80 @@ Uses:
 
 | wfspec | Role |
 | --- | --- |
-| quality counters (agent-session, E0) | the turn's counts, merged per route into the `quality` map of the user's existing daily row `usage_day:<day>:<uid>` (global `agent.<id>.usage`, owned by agent-session, read at turn start for cost limits): turns, errors, declined, setup answers, ungrounded (`grounded_p < decisions.guard.grounded_min_p`), unanswered (`answered_p < 0.5`), `router_default` (the classifier fell back), `check_degraded`, tool errors. One read and one write the turn already did; control data only (F50). The router's `decided_by` is also counted per session in `meta.usage` (`router_<decider>`, F72) |
+| quality counters (agent-session, E0) | the turn's counts, merged per route into the `quality` map of the user's existing daily row `usage_day:<day>:<uid>` (global `agent.<id>.usage`, owned by agent-session, read at turn start for cost limits): turns, errors, declined, setup answers, ungrounded (`grounded_p < decisions.guard.grounded_min_p`), unanswered (`answered_p < 0.5`), `router_default` (the decision model fell back), `check_degraded`, tool errors. One read and one write the turn already did; control data only (F50). The router's `decided_by` is also counted per session in `meta.usage` (`router_<decider>`, F72) |
 | feedback (session-store `submit_feedback`, E0) | daily counters `feedback_day:<day>:<uid>` (global `agent.<id>.usage`: up, down, implicit_down, shared; a re-rating moves the count). A 👎 the user marks **"share to improve"** is copied as `case:<uid>:<sid>:<turn>` (question, answer, comment, route, source titles) into global `agent.<id>.feedback-pool`, deleted with the session; `session-store list_shared` (admin) lists them. Without consent, only counts cross users |
-| `eval-store` | eval cases as data: `eval_case:<id>` `{kind: answer|decline|chat|tool, query, expect: {keywords, must_cite, must_decline, rubric}, origin: seed|feedback|proposal}`, seeded from `eval/answers/answer-set.yaml`; `eval_run:<ts>` results with per-case diffs |
+| `eval-store` | eval cases as data (kinds `tool` and `build` built in plan-20 G6: route, statuses and keywords over the answer plus the pending action's summary; a build case = routed to `builder` and a job started): `eval_case:<id>` `{kind: answer|decline|chat|tool|build, query, expect: {keywords, must_cite, must_decline, rubric}, origin: seed|feedback|proposal}`, seeded from `eval/answers/answer-set.yaml`; `eval_run:<ts>` results with per-case diffs |
 | `eval-run` | one turn per case through `agent-cli` with **`eval_run: true`** (a throwaway session whose turns are not curated into memory and not counted in quality, but do count for cost), as the caller; scores = the answer-set rules (citations + keyword coverage, decline phrasing, no citations for chat) + `qset.eval.judge` through `decide_many`, one request per answered case (F44), fallback none; regressions / improvements against the previous run. `eval-run-all` is the nightly schedule target (installed paused) over agents with `evolution.eval.enabled`. Scoring a *candidate* config needs an admin eval-override tier (session overrides allow only model, temperature and disabled profiles: F79, phase 4c); embedding similarity is later |
 | `evolution-store` | `proposal:<id>` rows `{kind: config_patch|knowledge_gap|lesson|prompt_patch|new_capability|repair_capability|harness_change|capability_request, rationale, evidence, patch, prior, eval: {baseline, candidate}, artifacts}`; states `proposed → approved → applying → applied → verified | rolled_back`, and `rejected | expired`; `prior` is the rollback value. Memory proposals keep their own path (`memory-promote`) |
 | `evolve-scan` | daily schedule: reads the quality rows, `tool_stats`, the feedback pool, eval regressions and open requests; clusters them (§6.17.5); sends the digest to the evolver as a task turn |
-| `capability-request` | `request:<slug>` rows `{problem, user_stories, proposed_contract: {activity_type, input_schema, output_schema, side_effects, worker_type}, evidence, votes, requesters}`; states `open → triaged → accepted → delivered | declined`; dedup by embedding + System One; drafted with `prompt.evolve.request`. Triggers: builder `VERDICT: infeasible`, no tool matched, decline clusters. Sink: the admin UI queue |
-| `catalog-watch` | daily: compares the `list_manifests` hash; on change re-checks open requests, marks them `delivered`, notifies the requesters' sessions, re-queues blocked `new_capability` proposals |
+| `capability-request` | **built (plan-20 G4)**: `request:<slug>` rows in global `agent.<id>.requests` `{title, problem, user_stories, proposed_contract: {activity_type, input_schema, output_schema, side_effects, worker_type}, evidence, votes, requesters}`; states `open → triaged | accepted | declined | delivered`, `triaged → accepted | declined | delivered`, `accepted → delivered | declined`, `declined → open`; dedup by slug (the proposed activity type, else the title), a repeat is a vote, written under compare-and-set (any user files); embedding + System One dedup is later; drafted by the model in `evolve.request`'s arguments, not a prompt. Triggers: builder `VERDICT: infeasible`, no tool matched, decline clusters. Sink: the admin UI queue |
+| `catalog-watch` | **built (plan-20 G4)**, daily schedule `catalog_watch`: reads `list_manifests` once and asks every agent's store to `reconcile` (pending requests whose proposed activity type exists become `delivered`); session notices and blocked proposals are later |
 
 Immediate per-user response stays in the session: a 👎 with a comment runs the curator with the
 correction (a user-scope lesson, §6.4.6), so that user sees the change now; the scan handles the
 agent-wide change. The UI gets an **Evolution** area (`admin.evolution`): Health, Proposals,
 Capabilities (stage, provenance, probation), Requests, and a weekly changelog.
+
+#### 6.17.7 The personal assistant — a generic agent on the solve ladder
+
+Plan: `plan-20-generic-agent.md`. **`agent.personal-assistant`** (package
+`agent-personal-assistant`) is the general-purpose agent: it takes any request, decides whether
+the moco platform can serve it, and uses the cheapest rung that works. moco-assistant stays the
+moco expert (Part II) and the evolver stays the agent that changes other agents (§6.17.2); the
+personal assistant changes only the caller's own capabilities (L1, private to the caller).
+
+| Rung | When | How | Gate |
+| --- | --- | --- | --- |
+| 0 answer | no action needed | chat, knowledge (`moco-docs`), memory | — |
+| 1 use | an existing tool, activity or shared / own workflow fits | `moco_search` → `moco_describe` → `moco_run_*` (§6.9.13) | the target's side effects |
+| 2 compose | a few steps over known activities / workflows, one-off | `moco_assess` → `evolve.compose` → `evolve.validate` → `evolve.run_draft` | `approve` |
+| 3 build | reusable, scheduled, complex, or the user wants to keep it | `evolve.build` (builder job) or save a rung-2 draft → `evolve.run_tests` → `evolve.publish` (private) | `plan_review` + `approve` |
+| 4 can't | a missing activity or credential | `evolve.request` (§6.17.6 `capability-request`) | — |
+
+- **Feasibility first.** `moco_assess` (a harness built-in, `tool-platform` mode `assess`, in the
+  built-in toolset `moco-solve` so pinning it costs other agents no selector slot; `moco-solve`
+  also pins `knowledge_search`, because such an agent routes most turns to its tool loop and must
+  still cite the docs for a how-does-moco-work question) checks the
+  model's decomposition (`steps: [{need, candidate, optional?}]`, a candidate being an activity
+  type, `<package>/<workflow_name>` or `expression`) against what this agent reaches (tier,
+  shared and own workflows, side effects): per step `ok | outside_tier | missing`, and
+  `FEASIBLE | FEASIBLE_WITH_GAPS | NOT_FEASIBLE`, the builder's `VERDICT` vocabulary. It makes no
+  model call. It lives in the harness, not the toolkit, because only the harness knows the
+  agent's tier.
+- **The builder validates through its caller** (F75, decided 2026-12-09). Claude runs reach moco
+  only as raw activity types, and `builtin.execute_workflow` is blocked in the claude bridge, so
+  workflow tools have no claude form without new platform surface. `evolve.build` instead loops:
+  claude writes the files, the wfspec runs `evolve.validate` / `evolve.run_tests`, and the findings go
+  back to claude, a bounded number of rounds. Bridging workflow tools into claude in general stays
+  open (platform work).
+- **Drafts run in the normal runtime, as the caller** (decided 2026-12-09): `evolve.run_draft` runs
+  the validated files as content through a `workflow` task (`contents_yaml`, `mode: sync`), the
+  pattern of `sys.run_test.integration`. There is **no sandbox yet** (platform P-4 / P-5 deferred),
+  so the tool declares `external`, stays `approve`, and refuses a draft that names
+  `builtin.deploy*`, `builtin.schedule*`, `claude_agent.*`, `opencode_agent.*`,
+  `builtin.execute_workflow` or an `agent-harness*` ref. That scan is a guard against mistakes,
+  not a security boundary: authority is still the caller's (§4.3). When P-5 exists the tool calls
+  `sys.run_draft` instead, with the same contract.
+- **Yolo skips every approval on the ladder** (§6.11.1). The agent allows yolo
+  (`hitl.allow_yolo: true`); in a yolo session `tool-executor` approves `run_draft`, `publish`,
+  `release` and `moco_run_*` without a card, `evolve.build` skips its `plan_review` when
+  `config.hitl.yolo_active`, and the persona tells the model not to ask "shall I?". A `deny`, a
+  limit, a guest restriction and the draft scan still apply.
+- **The shared builder** (rung 3 for big builds). `subagent.builder` moved to the toolkit as
+  `moco-evolve/evolve.build`; moco-assistant's and personal-assistant's `builder` profiles name it
+  package-qualified, and agent-registry checks such a name against that package's catalog. It
+  names the build `ax-<agent_id>-<name>` with a tool header, runs the platform validator over the
+  files with one fix run of the agent, and in yolo mode skips `plan_review` for a plan it judged
+  `FEASIBLE` / `FEASIBLE WITH GAPS` (a `POOR FIT` still waits).
+- **evolve.compose** is the native loop's authoring aid: without files the DSL guide and a
+  skeleton; with files, validation plus the checks a run or a publish needs (an `output`, the tool
+  header and the `ax-` name when kept, parameters declared as inputs).
+- **Default namespace.** `evolve.publish` puts a new package without `namespace_id` in the
+  caller's home namespace (id = user id) or their only privileged one, so the model never has to
+  guess one.
+- **Promotion.** After a draft run succeeds the agent offers to keep it: `evolve.publish` takes the
+  same files (no rebuild), named `ax-<agent_id>-<name>` (§6.17.3), and `manifest.origin` makes
+  `moco_search` list it for that user from the next turn.
 
 ---
 
@@ -2611,7 +2690,7 @@ promotion merges, episode digests, titles, claude and builder work.
 ### 7.3 Operating rules
 
 - **Thresholds are config** (`decisions.*`, global only), tuned against labelled sets in the
-  evaluation project (§18), and re-tuned when the classifier changes.
+  evaluation project (§18), and re-tuned when the decision model changes.
 - **Every answer is re-validated** against what was offered.
 - **Bounded question counts** (M1). Latency is close to linear, ~240 ms per question on hosted
   TypeSafe (1 → 0.4 s, 10 → 2.9 s, 20 → 4.9 s, 30 → 7.4 s, warm p50). So a **synchronous**
@@ -2623,10 +2702,8 @@ promotion merges, episode digests, titles, claude and builder work.
   hold on both backends.
 - **Cold start**: `LAYA_PRELOAD=1`, plus the optional keep-warm schedule (§6.16).
 - **Call budget** (`decide`): the activity's timeout and attempts are the call's `timeout_sec` /
-  `attempts`, else `models.classifier`'s, else 10 s × 1 (the synchronous default). Raise them for
-  a slow self-hosted classifier (moco-systemone on CPU). Until 2026-10-16 there were two fixed
-  variants (10 s × 1, 30 s × 2) on the wrong belief that timeouts must be literals (P20), so a
-  20 s setting silently took 30 s × 2.
+  `attempts`, else `models.decision`'s, else 10 s × 1 (the synchronous default). Raise them for
+  a slow self-hosted decision model (moco-systemone on CPU).
 - **Observability**: every decision logs `decision#: {qset, choices, nouls, scores, decided_by,
   elapsed_ms}`.
 
@@ -2701,7 +2778,7 @@ agent-cli ──user_message {message_id}──▶ agent-session[idle]
  preparing   config version check · cost check · context-builder conversation · knowledge catalog
              · available profiles · hook turn.received
  routing     decide(qset.route) ─▶ system_one      route=rag, source_0=0.91, needs_context=0.84
-             llm-invoke(decision, prompt.rewrite)   "that" → "moco retry policy"
+             llm-invoke(utility, prompt.rewrite)   "that" → "moco retry policy"
  assembling  memory recall (user scope listed, agent scope cached) · context-builder assemble · budget
  running     agent-loop(profile rag): retrieving (knowledge retrieve, guard screen) → thinking
              (llm-invoke inference, rag.answer) → checking (guard check_output → grounded_p 0.88)
@@ -2710,7 +2787,7 @@ agent-cli ──user_message {message_id}──▶ agent-session[idle]
              · (turn 4) memory record ─detached─▶ curator
 ```
 
-Model calls: 1 classifier + 1 decision (only because of the pronoun) + 1 inference + 2 classifier
+Model calls: 1 decision model + 1 decision (only because of the pronoun) + 1 inference + 2 decision model
 (screen, output check).
 
 ---
@@ -2739,8 +2816,8 @@ Consolidated in Guardrails (§6.13) and the extension safety table (§10). In ad
 
 - **Prompt injection**: passages and tool results are fenced in every prompt and screened.
   Side-effecting tools default to `approve`.
-- **Classifier as an attack surface**: a crafted message can at most pick a profile the user
-  could have chosen with a slash command. Permissions never depend on a classifier answer, except
+- **Decision model as an attack surface**: a crafted message can at most pick a profile the user
+  could have chosen with a slash command. Permissions never depend on a decision model answer, except
   to tighten.
 - **Right to forget**: `memory forget` and the `memory` profile let users remove what the agent
   holds about them. Tombstones stop it being relearned. Transcripts go with `delete_session` and
@@ -2762,7 +2839,7 @@ Consolidated in Guardrails (§6.13) and the extension safety table (§10). In ad
 | model not set up (no key name, key not stored, rejected key, worker variable not set) | the setup answer instead of the apology, `setup` in the reply (§6.2.4); turn persisted, kept out of the conversation |
 | every knowledge source failed | "couldn't search {searched} right now"; a setup cause gets the setup answer |
 | tool error | returned to the model as a tool result |
-| guard classifier down | fail closed (§6.13) |
+| guard decision model down | fail closed (§6.13) |
 | curator / compactor / title / episode | logged, retried next trigger; never visible to the user |
 | schedule missing or install failed | `seed-tools` reports it; re-run `agent-schedules install` (idempotent). A fire that fails is visible in the schedule's recent runs; the next fire retries, since jobs are idempotent |
 | daily cost limit reached | fixed "limit reached" answer, no model call |
@@ -2846,7 +2923,7 @@ in §5.2. Its package contains:
 | `prompt.persona.moco` | prompt | persona: moco platform expert |
 | profiles `chat`, `rag`, `react`, `memory` | harness library | used as-is; `rag.decline_message` overridden |
 | `profile.moco-assistant.claude` → `subagent.claude` | `kind: wfspec` profile | generalised `web-qa-agent` (below) |
-| `profile.moco-assistant.builder` → `subagent.builder` | `kind: wfspec`, `mode: async` | existing `workflow-builder` (below) |
+| `profile.moco-assistant.builder` → `moco-evolve/evolve.build` | `kind: wfspec`, `mode: async` | existing `workflow-builder` (below); moved to the `moco-evolve` toolkit and shared with personal-assistant (§6.17.7) |
 | toolset `moco-builtin` | tools | e.g. `moco_wfspec_search`, `moco_run_status` |
 | source `moco-docs` | pgvector source | seeded by `seed-knowledge` |
 | `hook.moco.link-check` | hook | `answer.ready`: flags links to non-existent doc pages |
@@ -2866,6 +2943,9 @@ in §5.2. Its package contains:
   run (§6.8.4).
 
 ### 13.2 `subagent.builder` (`kind: wfspec`, async)
+
+*Since 2026-12-09 this is `moco-evolve/evolve.build` (§6.17.7), shared by every agent's builder
+profile; agent-registry accepts a package-qualified profile wfspec from any deployed package.*
 
 The existing plan → review → implement builder, unchanged in substance:
 
@@ -2893,7 +2973,7 @@ The old agent is DSL v1. "Port" means convert first (`python -m scripts.dsl_conv
 | --- | --- | --- |
 | `knowledge-indexer`, `knowledge-index-run`, `sitemap-probe` → harness | `moco-agent-session` → `agent-session` (generic, definition-driven) | `moco-agent.yaml` supervisor (reaping → `agent-janitor`; `reload_config` → `config_version` check) |
 | `rag-qa-agent` → the `rag` library profile + `prompt.rag.answer` | `query-analyzer` → `query-router` + `qset.route` (its System One approach, generalised to profiles) | per-turn `storing_memory` (→ gated, batched curator) |
-| `web-qa-agent` → `subagent.claude` | `agent-config` (tiers incl. definition, model roles incl. classifier) | bespoke `build_*` routes |
+| `web-qa-agent` → `subagent.claude` | `agent-config` (tiers incl. definition, model roles incl. decision model) | bespoke `build_*` routes |
 | `workflow-builder`, `build-store` → `subagent.builder`, `job-store` | `session-store` (turns / context split, commit_turn) | |
 | `agent-providers` → the `models` catalog in `agent-harness-defaults` | curated notes → `memory-store` (kinds incl. profile, episode) | `moco-agent-cli`'s unmatched `wait_for` (→ `message_id` correlation) |
 | | `agent-admin` (per-area dispatcher, `agent_id`-scoped) | |
@@ -2910,7 +2990,7 @@ output:
     agent_id: ops-assistant
     harness: ">=1.0 <2.0"
     persona_prompt: persona.ops
-    router: {classifier: true, default_profile: chat}
+    router: {decision: true, default_profile: chat}
     profiles: [chat, react, memory]
     toolsets: [k8s-readonly]
     knowledge: {sources: [], allow_user_sources: false}
@@ -2997,7 +3077,7 @@ harness.
   against the contract with one shared set of `context_bundle`s. Mock `typesafe.system_one` by
   `task_name` (`classify`), and dynamic children by `task_name` (`run-profile`,
   `render-prompt`) (P7).
-- **Classifier evaluation** (not a unit test): labelled sets for routing, tool selection, memory
+- **Decision model evaluation** (not a unit test): labelled sets for routing, tool selection, memory
   gate and match, against the real System One / Laya endpoint. Its output sets `decisions.*`.
 - **Answer evaluation** (not a unit test): a scored set of questions with reference answers and
   expected sources for each library profile, starting from the old agent's rag scenarios. It is
@@ -3018,24 +3098,23 @@ harness.
 | **1 · Harness core** | `access`, agent-registry + definitions, config tiers, `llm-invoke`, `decide`, prompt manager, full session runtime + turn pipeline, conversation compaction, usage accounting, context manager with built-in providers, router pipeline, agent loop (no tools), `chat` + `rag` profiles, knowledge (pgvector), `guard` (screen, output), agent-cli, agent-admin (agents, config, sessions, knowledge), conformance kit for profiles, answer evaluation set | moco-assistant reaches parity with the old rag path on the answer evaluation set; the old UI works; a minimal second agent runs with no harness change |
 | **2 · Tools, memory, HITL, operations** | tools manager (registry + lifecycle, toolsets, four-layer policy incl. user credentials and session grants, selector, executor incl. artifacts, `harness-builtin` tools), tool-calling loop, `react` profile, HITL, long-term memory (profile, fact, lesson; curator; recall; `memory` profile; forget), feedback, cost limits, three hooks, `kind: wfspec` profiles (`claude`), explicit handoff, `source.<kind>` wfspec retrievers, custom context providers, **scheduler + janitor + retention + tool-stats rollup** | approve-and-resume survives a session retire; the curator dedups a repeated lesson with no chat-model call; ops-assistant built with no new logic wfspecs; the janitor retires a session whose entity was killed |
 | **4 · Self-evolution** (§6.17, plan-19) | 4a quality rows, feedback pool, eval-store / eval-run; 4b the `moco-evolve` toolkit (all writes on `approve`), workflow tools for claude profiles, builder v2, capability requests + catalog watch; 4c evolution-store, `evolve-scan`, the evolver agent, canary and probation, `auto` by admin choice; 4d harness self-improvement (harness-lint, protected core, `evolve/` branches); 4e composites (P-5), the tool-chain compiler, retirement, platform-telemetry repair | the evolver builds, tests, publishes, canaries and registers a tool with no human step when its admin set the tools to `auto`, and cannot publish at all with the toolset off; an injected bad threshold is found, fixed with eval evidence and verified; an F63 threshold change passes the harness gates and merges back to git |
-| **3 · Scale-out** | job manager + `builder`, async tools, episodic memory, promotion, knowledge refresh, per-user tool preferences, MCP tool providers (on `mcp.list_tools`, P14), the deferred hook events, `plan_execute` as a `kind: wfspec` profile, vector recall (needs platform work), private-table naming migration, progress channel | — |
+| **3 · Scale-out** | job manager + `builder`, async tools, episodic memory, promotion, knowledge refresh, per-user tool preferences, MCP tool providers (on `mcp.list_tools`, P14), the deferred hook events, `plan_execute` as a `kind: wfspec` profile, vector recall, private-table naming migration, progress channel | — |
 
 **Phase-0 measurements.** Each one decides a number that later phases would otherwise guess.
 
 | # | Measure | Decides |
 | --- | --- | --- |
-| M1 | `typesafe.system_one` latency and variance by question count (1, 5, 10, 20, 30), warm and cold, on hosted TypeSafe and self-hosted Laya | pre-filter sizes (§6.9.8, §6.4.5), whether `qset.route` must be split (open question 1), `classifier.timeout_sec` |
+| M1 | `typesafe.system_one` latency and variance by question count (1, 5, 10, 20, 30), warm and cold, on hosted TypeSafe and self-hosted Laya | pre-filter sizes (§6.9.8, §6.4.5), whether `qset.route` must be split (open question 1), `decision.timeout_sec` |
 | M2 | overhead of a `sync` child workflow vs an inline `set` (v1: transform), on Temporal | how many wfspecs a turn can afford; confirms built-in context providers stay inline |
 | M3 | `builtin.state.list_states` latency at 50 / 200 / 500 / 1000 rows with `key_pattern` | recall caps (§6.4.3), agent-scope caching |
 | M4 | end-to-end turn time of the skeleton, split by state | `turn_budget_sec`, the §12 table |
 | M5 | `llama_index.query` latency per source, on the real `moco-docs` table | rag `budget_sec` / `estimated_sec`, per-source timeout |
 | M6 | idle-checkpoint continue-as-new with a queued message and an open pending summary | that nothing in memory is lost across the checkpoint |
 
-**Platform work this design wants** (not blocking v1): compare-and-set on `builtin.state.set_state` (P15); a server endpoint to signal a running
+**Platform work this design wants** (not blocking v1): a server endpoint to signal a running
 workflow. Phase 4 builds on P-1 … P-6 of `moco-core/docs/self-evolving-runtime.md`: P-1 runtime
 validate, P-2 server-side manifest extraction and P-3 deploy authorization are in place
-(2026-12-03); P-4 (sandbox policy) gates `auto` publishing, P-5 and P-6 belong to phase 4e. (`llama_index.index_texts` / `delete_docs` for raw text, which vector recall needed,
-shipped in moco-core on 2026-10-16.)
+(2026-12-03); P-4 (sandbox policy) gates `auto` publishing, P-5 and P-6 belong to phase 4e.
 
 ## 20. Open questions
 
@@ -3043,7 +3122,7 @@ shipped in moco-core on 2026-10-16.)
    self-hosted Laya. This decides the pre-filter sizes and whether `qset.route` needs splitting.
    *Latency answered for hosted TypeSafe (M1): ~240 ms per question, so `qset.route` is capped
    at 10 questions and not split (§7.3). Self-hosted Laya measures the same. Accuracy comes from
-   the classifier evaluation.*
+   the decision model evaluation.*
 2. **Cross-agent memory.** Should the user *profile* be shared across agents (one "about me"
    for the whole deployment), with per-agent facts and lessons? The current design keeps
    everything per agent, which is safer but repeats itself.
@@ -3055,7 +3134,7 @@ shipped in moco-core on 2026-10-16.)
 5. ~~**Loop strategy pluggability.**~~ *Resolved in v4:* one loop; new strategies are
    `kind: wfspec` profiles (§5.1).
 6. ~~**Drop the `decision` role?**~~ *Resolved in v4:* kept as an optional alias that defaults to
-   `inference` with a low `max_tokens` (§6.2.1).
+   `inference` with a low `max_tokens` (§6.2.1); renamed `utility` in harness 0.19; the `classifier` role became `decision` in 0.20.
 7. ~~**Session facts vs summary.**~~ *Resolved in v4:* session facts dropped (§6.4.1).
 8. **Implicit feedback.** Trustworthy enough to change memory support, or log only? v4 logs only
    by default (`decisions.feedback.implicit_enabled: false`, §6.10.5); the answer evaluation data

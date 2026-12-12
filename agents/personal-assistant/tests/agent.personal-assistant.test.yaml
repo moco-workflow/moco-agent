@@ -1,0 +1,22 @@
+test_type: integration-test
+
+# The definition is data; agent-registry validate checks it against the harness on
+# the dev stage (it cannot run here, the harness package is not beside it).
+
+wfspec:
+  name: agent.personal-assistant
+
+test_cases:
+  - id: the-definition-states-the-generic-agent
+    input: {}
+    expect:
+      assert:
+        - "{{ definition['agent_id'] == 'personal-assistant' and definition['profiles'] == ['chat', 'rag', 'react', 'memory', 'builder'] and definition['deployment']['claude_agent_worker'] == True }}"
+        - "{{ definition['toolsets'] == ['harness-builtin', 'moco-platform', 'moco-solve', 'moco-evolve'] and definition['profile_overrides']['react']['loop']['tools']['max_selected'] == 10 }}"
+        - "{{ definition['router']['default_profile'] == 'react' and definition['router']['default_profile'] in definition['profiles'] }}"
+        - "{{ all(v in definition['profiles'] for v in definition['router']['slash'].values()) }}"
+        - "{{ definition['tools']['platform']['activity_access'] == 'extended' and definition['hitl']['allow_yolo'] == True }}"
+        - "{{ definition['persona_prompt'] == 'persona.personal-assistant' and definition['knowledge']['sources'] == ['moco-docs'] }}"
+        - "{{ definition['profile_overrides']['react']['loop']['max_steps'] > 6 and 'compos' in definition['profile_overrides']['react']['route_description'] }}"
+        # Profile text uses {name} placeholders, never double braces (data wfspecs evaluate them).
+        - "{{ '{searched}' in definition['profile_overrides']['rag']['loop']['decline_message'] }}"

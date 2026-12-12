@@ -20,9 +20,9 @@
 # abs(p - 0.5) * 2; score → the modal level's probability. The LLM fallback has no
 # probabilities, so there only nouls get a confidence; choices and scores are null.
 #
-# FALLBACK (§6.2.3 table), when the classifier is disabled, not configured (no
+# FALLBACK (§6.2.3 table), when the decision model is disabled, not configured (no
 # base_url and no worker_default, F70), or unavailable (timeout, 5xx, connection error):
-#   llm      prompt.decide.fallback → llm-invoke chat (decision role, its schema)
+#   llm      prompt.decide.fallback → llm-invoke chat (utility role, its schema)
 #   default  the caller's `default` answers, decided_by: default
 #   none     ok: false, code: unavailable
 # A 4xx or a request the activity refuses to send (validation error) means the qset
@@ -30,10 +30,9 @@
 # offered labels takes that question's default and is listed in `replaced`.
 #
 # BUDGET: one classify task whose activity timeout and attempts are the call's
-# timeout_sec / attempts, else models.classifier's, else 10 s x 1 (the synchronous
-# default, §7.3). Raise them for a slow self-hosted classifier (moco-systemone on CPU)
-# or an offline caller. (Until 2026-10-16 activity timeouts were believed to have to be
-# literals, P20, and there were fixed 10 s / 30 s x 2 variants; they do not.)
+# timeout_sec / attempts, else models.decision's, else 10 s x 1 (the synchronous
+# default, §7.3). Raise them for a slow self-hosted decision model (moco-systemone on CPU)
+# or an offline caller.
 #
 # Errors seen by on_error are all WorkflowRuntimeError; the HTTP status is only in
 # the message ("...: 422 question 'q': ..."), so classification reads the message.
@@ -163,11 +162,11 @@ functions:
         - task_name: plan-call
           set:
             - started_at: "{{ now() }}"
-            - cls: "{{ (models or {}).get('classifier') or {} }}"
+            - cls: "{{ (models or {}).get('decision') or {} }}"
             # Off unless an endpoint is STATED (F70): with no base_url the activity falls
             # back to TYPESAFE_DEFAULT_BASE_URL and then to the hosted TypeSafe API, which
             # the harness must never reach by accident. worker_default: true is the
-            # admin's statement that the worker's variable names a self-hosted classifier.
+            # admin's statement that the worker's variable names a self-hosted decision model.
             - configured: "{{ bool(cls.get('base_url')) or cls.get('worker_default') is True }}"
             - enabled: "{{ cls.get('enabled', True) is not False and configured }}"
             - call_timeout#: "{{ max(1, int(timeout_sec or cls.get('timeout_sec') or 10)) }}"
@@ -205,7 +204,7 @@ functions:
                 {{ s1_failed and (bool(re.search(r'(?<![0-9])4(?!08|09|29)[0-9]{2}(?![0-9])', s1_message))
                                   or 'validation error' in s1_message.lower()) }}
             - unavailable#: "{{ (not enabled) or s1_failed }}"
-            - unavailable_reason: "{{ ('classifier disabled' if cls.get('enabled', True) is False else 'classifier not configured') if not enabled else s1_message[:300] }}"
+            - unavailable_reason: "{{ ('decision model disabled' if cls.get('enabled', True) is False else 'decision model not configured') if not enabled else s1_message[:300] }}"
 
         - task_name: reject-malformed-qset
           raise:
@@ -231,7 +230,7 @@ functions:
               - decided_by: system_one
               - used_model: "{{ s1.get('model') }}"
               - usage: >-
-                  {{ {'classifier_calls': 1, 'llm_calls': 0,
+                  {{ {'decision_calls': 1, 'llm_calls': 0,
                       'tokens_in': (s1.get('usage') or {}).get('input_tokens') or 0,
                       'tokens_out': (s1.get('usage') or {}).get('output_tokens') or 0} }}
 
@@ -248,14 +247,14 @@ functions:
               output:
                 set:
                   - fb_prompt: "{{ _ or {} }}"
-            - task_name: ask-decision-model
+            - task_name: ask-utility-model
               workflow:
                 ref: llm-invoke
                 mode: inline
                 input:
                   mode: chat
                   agent_id: "{{ agent_id }}"
-                  role: decision
+                  role: utility
                   models: "{{ models or {} }}"
                   messages: "{{ fb_prompt.get('messages') }}"
                   response_format: "{{ fb_prompt.get('response_format') }}"
@@ -280,7 +279,7 @@ functions:
                   - decided_by: llm
                   - used_model: "{{ fb_result['data'].get('model') }}"
                   - usage: >-
-                      {{ {'classifier_calls': 0,
+                      {{ {'decision_calls': 0,
                           'llm_calls': (fb_result['data'].get('usage') or {}).get('calls') or 1,
                           'tokens_in': (fb_result['data'].get('usage') or {}).get('tokens_in') or 0,
                           'tokens_out': (fb_result['data'].get('usage') or {}).get('tokens_out') or 0} }}
@@ -300,7 +299,7 @@ functions:
                 replaced: []
             - decided_by: default
             - used_model:
-            - usage: {classifier_calls: 0, llm_calls: 0, tokens_in: 0, tokens_out: 0}
+            - usage: {decision_calls: 0, llm_calls: 0, tokens_in: 0, tokens_out: 0}
 
         - task_name: shape-decision
           set:
@@ -315,7 +314,7 @@ functions:
                 {{ None if _decided else
                    {'code': 'unavailable',
                     'message': unavailable_reason if fallback == 'none'
-                               else 'classifier unavailable (' + unavailable_reason + ') and the decision model failed: '
+                               else 'decision model unavailable (' + unavailable_reason + ') and the utility model failed: '
                                     + str((fb_result.get('error') or {}).get('message'))[:300],
                     'retryable': True} }}
             - decision#: >-

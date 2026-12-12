@@ -64,7 +64,7 @@
 #            service | user      → wfspec tool.mcp-call {mcp: {endpoint, tool_name,
 #                                  provider, secret_key, credential_mode}} (F49: an mcp
 #                                  binding takes no secret)
-# saved and validated one by one (sequential, F52). A tool tool-registry refuses (most
+# saved and validated (each step in parallel over the tools). A tool tool-registry refuses (most
 # often a parameter without a JSON type) is listed in import_errors, not enabled.
 #
 # KIND activity: include names activity TYPES (exact; preview lists the allowlisted
@@ -621,13 +621,13 @@ main:
       set:
         - to_disable: "{{ list(row.get('tools') or []) }}"
 
-    # ── tools: disable, then save → validate, one at a time (F52) ────────────
+    # ── tools: disable, then save → validate; each step parallel over the tools ─
     - task_name: disable-tools
       skip_if: "{{ not proceed or not to_disable }}"
       loop:
         in: "{{ to_disable }}"
         foreach: off_tool
-        execute_mode: sequential
+        execute_mode: parallel
         do:
           task_name: disable-tool
           workflow:
@@ -645,7 +645,7 @@ main:
       loop:
         in: "{{ to_import }}"
         foreach: import_manifest
-        execute_mode: sequential
+        execute_mode: parallel
         do:
           task_name: save-tool
           workflow:
@@ -666,7 +666,7 @@ main:
       loop:
         in: "{{ saved }}"
         foreach: saved_tool
-        execute_mode: sequential
+        execute_mode: parallel
         do:
           task_name: validate-tool
           workflow:

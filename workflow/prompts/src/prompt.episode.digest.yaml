@@ -8,7 +8,7 @@
 #   title, summary, exchanges, max_words   {kind: chat, messages, response_format: json_object,
 #                                           schema}
 #
-# Decision role. memory-episode (detached, started by `memory record_episode` when a
+# Utility role. memory-episode (detached, started by `memory record_episode` when a
 # session retires) calls it with the session's title, its rolling summary (the older
 # turns) and the recent exchanges (the newer ones). Reply:
 #   {"title", "summary", "topics": [..], "outcomes": [..], "open_items": [..]}

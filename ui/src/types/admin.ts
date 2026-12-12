@@ -38,7 +38,7 @@ export interface ListAgentsResult {
 // ── Config ────────────────────────────────────────────────────────────────
 
 /**
- * One chat model role (models.inference, models.decision). Secrets are NAMES. A null
+ * One chat model role (models.inference, models.utility). Secrets are NAMES. A null
  * model or base_url is the worker's environment default.
  */
 export interface ModelRole {
@@ -50,8 +50,8 @@ export interface ModelRole {
   temperature?: number | null;
 }
 
-/** models.classifier: System One. Null model / base_url: TYPESAFE_DEFAULT_*. */
-export interface ClassifierRole {
+/** models.decision: System One. Null model / base_url: TYPESAFE_DEFAULT_*. */
+export interface DecisionRole {
   provider?: string | null;
   model?: string | null;
   base_url?: string | null;
@@ -78,12 +78,12 @@ export interface HarnessConfig {
   persona_text?: string;
   profiles?: string[];
   disabled_profiles?: string[];
-  router?: { default_profile?: string; classifier?: boolean };
+  router?: { default_profile?: string; decision?: boolean };
   models?: {
     inference?: ModelRole;
     /** Null means "use inference with a low max_tokens". */
-    decision?: ModelRole | null;
-    classifier?: ClassifierRole;
+    utility?: ModelRole | null;
+    decision?: DecisionRole;
     embedding?: EmbedModelInfo & { provider?: string | null };
   };
   knowledge?: { sources?: string[]; allow_user_sources?: boolean };
@@ -116,7 +116,7 @@ export type ReadinessStatus = 'ready' | 'missing' | 'unknown' | 'off' | 'inherit
 
 export interface RoleReadiness {
   status: ReadinessStatus;
-  /** no_secret_name | secret_missing | env_default | classifier_unset | classifier_disabled | ... */
+  /** no_secret_name | secret_missing | env_default | decision_unset | decision_disabled | ... */
   reason: string;
   secret: { name: string | null; scope: 'user' | 'global' | null; exists: boolean | null };
   fix: { fields: string[]; secret_name: string | null; scope: 'user' | 'global' | null };
@@ -126,7 +126,7 @@ export interface RoleReadiness {
 export interface ReadinessResult {
   /** false only when a role is `missing`. */
   ready: boolean;
-  roles: Record<'inference' | 'decision' | 'classifier' | 'embedding', RoleReadiness>;
+  roles: Record<'inference' | 'utility' | 'decision' | 'embedding', RoleReadiness>;
 }
 
 /** A turn that failed because a model is not set up (agent-cli `setup`). */
@@ -153,7 +153,7 @@ export interface CatalogModel {
 
 export interface CatalogProvider {
   id: string;
-  kind: 'inference' | 'embedding' | 'classifier';
+  kind: 'inference' | 'embedding' | 'decision';
   label: string;
   base_urls: string[];
   apikey_secret_key: string | null;
@@ -329,6 +329,8 @@ export interface SessionTurn {
   route?: string | null;
   sources?: AnswerSource[];
   status?: string;
+  /** Assistant entries with status `needs_approval`: `tool_call` (an approval) or `user_input` (a question). */
+  pending_kind?: string | null;
   /** Assistant entries: the agent-cli run that asked (harness 0.3.3+), for the trace link. */
   workflow_id?: string | null;
   /** Assistant entries: set when the turn failed because a model is not set up (F70). */
@@ -612,16 +614,16 @@ export interface UsageReport {
   totals: {
     turns: number;
     llm_calls: number;
-    classifier_calls: number;
+    decision_calls: number;
     tool_calls: number;
     tokens_in: number;
     tokens_out: number;
   };
   by_route: Record<string, { sessions: number; turns: number }>;
-  /** Who routed each turn: system_one, llm, default (= the classifier failed), fast_path, ... (F72). */
+  /** Who routed each turn: system_one, llm, default (= the decision model failed), fast_path, ... (F72). */
   decided_by?: Record<string, number>;
-  /** Half or more of the classifier decisions fell back to the default. */
-  classifier_degraded?: boolean;
+  /** Half or more of the decision model's answers fell back to the default. */
+  decision_degraded?: boolean;
   tools: ToolStat[];
 }
 
@@ -689,3 +691,41 @@ export interface SharedFeedbackCase {
   ts: string;
 }
 
+// ── Capability requests (design §6.17.6, plan-20 G4) ───────────────────────
+
+export type RequestStatus = 'open' | 'triaged' | 'accepted' | 'declined' | 'delivered';
+
+/** capability-request's state machine: the moves an admin may make from each status. */
+export const REQUEST_TRANSITIONS: Record<RequestStatus, RequestStatus[]> = {
+  open: ['triaged', 'accepted', 'declined', 'delivered'],
+  triaged: ['accepted', 'declined', 'delivered'],
+  accepted: ['delivered', 'declined'],
+  declined: ['open'],
+  delivered: [],
+};
+
+/** A request for a capability the platform lacks, filed by an agent (evolve_request). */
+export interface CapabilityRequest {
+  schema_version: number;
+  slug: string;
+  title: string;
+  problem: string;
+  proposed_contract: {
+    activity_type: string | null;
+    input_schema: { properties?: Record<string, { type?: string; description?: string }>; required?: string[] } | null;
+    output_schema: Record<string, unknown> | null;
+    side_effects: 'none' | 'read' | 'write' | 'external' | null;
+    worker_type: string | null;
+  };
+  user_stories: string[];
+  evidence: string[];
+  requesters: string[];
+  votes: number;
+  status: RequestStatus;
+  note: string;
+  created_at: string;
+  created_by: string;
+  updated_at: string;
+  updated_by: string;
+  delivered_at?: string;
+}

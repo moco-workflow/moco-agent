@@ -30,7 +30,7 @@ Owns no storage.
 ## 3. Dependencies
 
 - Calls: `decide` (plan-02) with `qset.route` (plan-01) and `fallback: llm`; `llm-invoke`
-  (decision role) for the rewrite; `router.<custom>` by name when configured.
+  (utility role) for the rewrite; `router.<custom>` by name when configured.
 - Inputs from the session: `message, action?, router_view, profiles (available), sources
   (catalog), pending_action, tag_vocabulary, config`.
 - Called by: session `routing` (plan-14).
@@ -51,14 +51,14 @@ Owns no storage.
    config, user and config.
 3. **Fast paths** (no model): empty message → default; `action` payload → `pending_reply`; a
    slash command in `router.slash` → that profile if available; exactly one available profile →
-   it (`only_profile`); `router.classifier: false` → `default_profile`.
+   it (`only_profile`); `router.decision: false` → `default_profile`.
 4. **Classify**: one `decide(qset.route, fallback: llm)` call; both backends down →
    `default_profile`.
 5. **Interpret** (§6.7.3 step 3): route (if available, else default); sources
    (`nouls[source_i] ≥ source_min_p`); a profile requiring sources with none above threshold →
    default; clarify rule; tags = tokens(message) ∩ `tag_vocabulary`; signals from nouls.
 6. **Conditional rewrite**: only if `needs_context ≥ threshold` AND `profile.needs_rewrite`;
-   `llm-invoke(decision, prompt.rewrite)`, 15s × 1; failure → original.
+   `llm-invoke(utility, prompt.rewrite)`, 15s × 1; failure → original.
 7. **Clarify text**: always templated from the top-2 route probabilities and their
    `route_description`s (plus source descriptions when they differ only by source). No chat
    model and no `prompt.clarify`.
@@ -79,14 +79,14 @@ greeting → `chat` (0.78); "and what is its default timeout?" → rewritten to 
 timeout for an activity's retry policy?".
 
 - Fast paths: empty, action payload, slash command (available / unavailable), single available
-  profile, `classifier: false`.
+  profile, `decision: false`.
 - Interpretation: label outside the offered set → default; sources below threshold dropped; rag
   with no source → default; clarify only when ambiguous **and** low confidence; pending labels
   ignored without a pending action.
 - Rewrite gating: a self-contained follow-up makes **zero** `llm-invoke` calls (design goal 4).
-- Classifier down → `llm` fallback produces the same keys → both down → default profile.
+- Decision model down → `llm` fallback produces the same keys → both down → default profile.
 - Custom router returning an unavailable profile → re-validated to default.
-- `qset.route` rendering tests live in plan-01. **Classifier evaluation** on labelled routing
+- `qset.route` rendering tests live in plan-01. **Decision model evaluation** on labelled routing
   sets lives in plan-18 and sets `decisions.route.*`.
 
 ## 7. Phase split
@@ -112,7 +112,7 @@ timeout for an activity's retry policy?".
   `decisions.route.*` are provisional until plan-18.
 - **Source nouls separate weakly on local Laya** (live `decide(qset.route)`, 2026-10-06): for
   "how do I configure the retry policy for a moco activity?", moco-docs 0.58 vs k8s-runbooks 0.49,
-  while the route was clear (`rag`, p 0.74). `source_min_p` must come from the classifier
+  while the route was clear (`rag`, p 0.74). `source_min_p` must come from the decision model
   evaluation, not a guess; until then prefer the top-1 source when none clears the threshold.
 
 - **Question cap** (design §7.3, M1: ~240 ms per question). `qset.route` asks at most 10
@@ -121,7 +121,7 @@ timeout for an activity's retry policy?".
   overlap with the message (catalog `keywords`, description), so it is never split into two
   calls (open question 1, answered for hosted TypeSafe).
 - Positional keys make source ordering matter; keep catalog order stable (sort by name).
-- The classifier is an attack surface only up to "pick a profile the user could have picked"
+- The decision model is an attack surface only up to "pick a profile the user could have picked"
   (§11.1). Re-validation is what guarantees that, so it runs for the built-in pipeline too.
 
 ## 9. Done when

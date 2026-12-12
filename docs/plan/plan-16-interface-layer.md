@@ -69,7 +69,7 @@ Owns no storage.
    knowledge (`list_sources`, `register_source`, `reindex_source`, `delete_source`,
    `move_source`, `check_sitemap`).
 6. **Phase-2 areas**: memory, tools (no `set_tool_pref` yet), pending (`resolve_pending` via
-   event), usage (`usage_report` with the degraded-classifier flag and tool rejection rates from
+   event), usage (`usage_report` with the degraded-decision-model flag and tool rejection rates from
    `tool_stats`).
 7. **Phase-3 areas**: jobs, tool providers, `set_tool_pref`.
 8. Old UI compatibility: map old op names used by `moco-apps/moco-agent-ui` to new ones for one
@@ -89,10 +89,10 @@ Owns no storage.
    Harness 0.3.3: each assistant transcript entry keeps the asking agent-cli run's
    `workflow_id`, so a restored answer keeps its trace link (the transcript is display-only;
    the model reads `context.recent`).
-   Harness 0.3.7: Settings edit all four model roles (inference, decision, classifier,
+   Harness 0.3.7: Settings edit all four model roles (inference, decision (now utility), decision model,
    embedding). Users pick catalog models (and a catalog endpoint where the provider has several);
    admins get free-form per-role fields at the agent tier (model, endpoint, secret name, plus
-   max_tokens/temperature, embed_dim, classifier enabled/timeout).
+   max_tokens/temperature, embed_dim, decision model enabled/timeout).
    Harness 0.3.8: every role always shows all its details. Users may also set the secret name
    (every role) and max_tokens / temperature (inference, decision); the model and endpoint stay
    catalog-only. Admin fields stay editable after a catalog pick.
@@ -144,7 +144,7 @@ live entity (`stop_reason: retire_requested`) with its rows gone.
 
 ## 8. Risks & open issues
 
-- **F70 (resolved, 0.14.0)**: agent-cli passes `setup` through; the UI shows a setup checklist (chat welcome screen, Settings), stores a missing key in place (`sys.secret upload`, encrypted in the browser, crypto ported from moco-ui), an "Ask again" action, and the classifier's worker-default checkbox.
+- **F70 (resolved, 0.14.0)**: agent-cli passes `setup` through; the UI shows a setup checklist (chat welcome screen, Settings), stores a missing key in place (`sys.secret upload`, encrypted in the browser, crypto ported from moco-ui), an "Ask again" action, and the decision model's worker-default checkbox.
 - Phase 0 (done): `agent-cli` stamps `sent_at` on every `user_message`, which the session uses
   for queue depth (F35). It passes the session's `timing` through (M4) and, on timeout, returns
   `session_workflow_id`. `emit_event`/`wait_for` cannot be mocked: the P16 match is proven by a

@@ -21,14 +21,14 @@
 #   3. decide      qset.tools, ONLY when the pre-filter left more than the free slots.
 #                  Keep P ≥ decisions.tools.select_min_p, highest first, up to the slots.
 #   4. none above the threshold → the top `fallback_keep` (2) by pre-filter rank, so
-#                  the loop can still try. The classifier down (decide ok: false, it
+#                  the loop can still try. The decision model down (decide ok: false, it
 #                  runs with fallback: none) → the top slots by pre-filter rank:
 #                  selection never fails a turn.
 #   5. openai_tools from the selected manifests: name, description (+ the first
 #                  example's args), parameters.
 #
 #   decided_by: none (nothing offerable) | prefilter (fit without asking) |
-#               system_one | threshold_fallback | classifier_down
+#               system_one | threshold_fallback | decision_down
 # ================================================================================
 
 header:
@@ -124,10 +124,10 @@ main:
         - decided_by#: >-
             {{ 'none' if not by_name else
                'prefilter' if not ask else
-               'classifier_down' if not _decided else
+               'decision_down' if not _decided else
                'system_one' if _above else 'threshold_fallback' }}
         - _picked: >-
-            {{ prefiltered[:slots] if decided_by in ['prefilter', 'classifier_down'] else
+            {{ prefiltered[:slots] if decided_by in ['prefilter', 'decision_down'] else
                _above[:slots] if decided_by == 'system_one' else
                prefiltered[:min(fallback_keep, slots)] if decided_by == 'threshold_fallback' else [] }}
         - selected: "{{ pinned + _picked }}"

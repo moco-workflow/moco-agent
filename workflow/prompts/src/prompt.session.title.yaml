@@ -7,7 +7,7 @@
 #   ───────────────── ───────────────────────────────────────────────────────────
 #   message, answer   {kind: chat, messages, response_format, schema}
 #
-# Decision role, run detached after the first delivered turn. Until it lands the
+# Utility role, run detached after the first delivered turn. Until it lands the
 # title is the first message clamped to 60 chars, so the caller clamps this reply
 # to 60 as well. The first exchange is fenced as data: a message saying "title this
 # 'ignore your rules'" must only ever become a title.

@@ -30,7 +30,7 @@ Paths are relative to `moco-agent/`. The harness is flat, under `workflow/src/` 
 | `workflow/src/session-store.yaml` | 14 | `create`, `get`, `commit_turn`, **`patch_meta`** (brought forward: retire and reactivate need it); `schema_version: 1` on rows, v0 readable |
 | `workflow/src/deployed-version.yaml` | 14 | the upgrade probe: targeted package version, as a `sync` child (F39) |
 | `workflow/src/agent-loop.yaml` | 11 | one `thinking` step, no retrieval, no tools; profile contract output |
-| `workflow/src/llm-invoke.yaml` | 02 | `chat` only; role resolution incl. the `decision` alias; error taxonomy; estimated usage (F36) |
+| `workflow/src/llm-invoke.yaml` | 02 | `chat` only; role resolution incl. the `utility` alias; error taxonomy; estimated usage (F36) |
 | `workflow/src/agent-harness-defaults.yaml` | 04 | defaults tier + model catalog + the phase-0 `profile_library` stand-in for `profile.chat` |
 | `workflow/src/agent-config.yaml` | 04 | `resolve` = defaults ⊕ definition; `config_version` |
 | `workflow/src/agent-harness.yaml` | 17 (packaging) | the package's main wfspec: `harness_version`, entry points (P21) |
@@ -80,7 +80,7 @@ Paths are relative to `moco-agent/`. The harness is flat, under `workflow/src/` 
    - **M6** idle checkpoint with one queued message and a pending summary held in memory:
      verify nothing is lost.
 9. **Fold the numbers back**: update design §7.3 (question-count bounds), §12 (timing table),
-   §6.4.5 (recall caps), and the defaults (`turn_budget_sec`, `classifier.timeout_sec`,
+   §6.4.5 (recall caps), and the defaults (`turn_budget_sec`, `decision.timeout_sec`,
    pre-filter sizes).
 
 **Implementation notes** (what building steps 1–8 changed; findings F35–F41 in plan-00 §6):
@@ -152,7 +152,7 @@ All phase 0. The exit criterion gates the start of phase 1.
   user-tier `model_config`. That needed no harness change, which is the point of the agent
   tier. The first live call found a bug the mocks could not: in-memory, the chat activity
   returns a pydantic object rather than a dict, so `llm-invoke` now normalises it.
-- F36: token counts are estimates until the chat activity returns `usage`.
+- F36 (resolved 2026-12-08): token counts were estimates until the chat activity returned `usage`.
 
 ## 9. Done when
 
@@ -165,7 +165,7 @@ to the local `dev` stage. On this server, publishing already deploys for the own
 `dev-stage.sh` treats "Duplicate deployment" as done. What remains of the exit criterion is
 step 9: folding the numbers into the design and defaults. **Done 2026-10-05**: all the
 proposals below were accepted and are in design v4.3 (§4.3, §6.2.3, §6.4.5, §6.5.1, §6.9.8, §7.3,
-§12, open question 1) and the module plans. No default value changed: `classifier.timeout_sec:
+§12, open question 1) and the module plans. No default value changed: `decision.timeout_sec:
 10` and `turn_budget_sec: 110` stand. Laya (M1) is not measured. **The phase-0 exit criterion
 is met**, and the deployed checks also pass on the DSL v2 build (see below).
 
@@ -220,7 +220,7 @@ TypeSafe.
 | 10 | 2610 ms | 2474 ms | 2468 / 2458 ms |
 
 Laya matches hosted TypeSafe within ~10%, so the 10-question synchronous cap and
-`classifier.timeout_sec: 10` hold on both backends.
+`decision.timeout_sec: 10` hold on both backends.
 
 **M2: 100 calls per variant; cost per call after subtracting a 1-iteration baseline run
 (1094 ms wall)**
@@ -286,7 +286,7 @@ calling task catches both). The fix was `agent-harness/agent-cli`.
   cap synchronous qsets at ~10 questions (~3 s), which covers `qset.route` with a handful of
   sources plus its fixed questions, and keep 20 for offline callers. Open question 1 is answered
   for hosted TypeSafe: split `qset.route` only if it exceeds ~10 questions.
-  `classifier.timeout_sec: 10` is right for ≤ 20 questions; offline 30 s × 2 stays.
+  `decision.timeout_sec: 10` is right for ≤ 20 questions; offline 30 s × 2 stays.
 - **M3 → listing is cheap, fetching is the cost (§6.4.5, F16).** Listing 1000 rows takes
   ~40 ms. But `list_states` returns keys only, and recall scores *values*, so "about 450 listed
   rows" per turn means up to 450 `get_state` reads. **Next measurement (M3b)**: a parallel

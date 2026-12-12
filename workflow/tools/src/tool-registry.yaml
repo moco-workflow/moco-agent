@@ -34,6 +34,8 @@
 # the minimum (raising permission auto → approve when the minimum is write or external),
 # so a row saved before a rule existed is never offered looser than the rule. tool-provider
 # reads both through `activity_rules` instead of keeping copies.
+# WORKFLOW TOOLS (tool.run-workflow) get the same treatment from workflow_min_side_effects,
+# keyed by target ref: the moco-evolve tools that deploy or run drafts (plan-19 step 8).
 #
 # ONE OWNER (§4.3): only this wfspec reads or writes `tool:<name>` (topic `tool`) and
 # `toolset:<name>` (topic `toolset`). Both scopes are global namespaces:
@@ -180,6 +182,18 @@ context:
     github.get_workflow_runs: read
     github.search: read
   default_min_side_effects: external
+  # WORKFLOW TOOLS (tool.run-workflow bindings) get the same floor by target ref (plan-19 step 8,
+  # design §6.17.1): a tool wrapping deploy or running a draft is never offered looser than this,
+  # whatever its header.metadata.tool or provider says. An entry ending in '/' is a package
+  # prefix; any other entry one exact `<package>/<wfspec>`. A target not listed keeps its own
+  # declaration (a provider can still tighten it).
+  workflow_min_side_effects:
+    moco-evolve/evolve.publish: write
+    moco-evolve/evolve.release: write
+    moco-evolve/evolve.build: write
+    moco-evolve/evolve.request: write
+    moco-evolve/evolve.run_draft: external
+    moco-evolve/evolve.run_tests: external
   # The moco-platform toolset's activity tiers (§6.9.13; config tools.platform.activity_access,
   # agent tier): standard = activity_allowlist; extended = every catalog activity except this
   # denylist; full = everything, a denylisted type always asking for approval (the platform
@@ -397,8 +411,12 @@ main:
                     else t
                     for t in _merged
                     for pol in [t.get('policy') if isinstance(t.get('policy'), dict) else {}]
+                    for _wref in [str((((t.get('binding') or {}).get('wfspec') or {}).get('workflow') or {}).get('ref') or '')
+                                  if ((t.get('binding') or {}).get('wfspec') or {}).get('name') == 'tool.run-workflow' else '']
                     for floor in [activity_min_side_effects.get(str(((t.get('binding') or {}).get('activity') or {}).get('type')), default_min_side_effects)
-                                  if isinstance((t.get('binding') or {}).get('activity'), dict) else None]] }}
+                                  if isinstance((t.get('binding') or {}).get('activity'), dict) else
+                                  next((v for k, v in workflow_min_side_effects.items() if (_wref.startswith(k) if k.endswith('/') else _wref == k)), None)
+                                  if _wref else None]] }}
             - _sets: >-
                 {{ dict([(r.get('name'), r) for r in toolset_rows if r.get('scope') != 'agent']
                         + [(r.get('name'), r) for r in toolset_rows if r.get('scope') == 'agent']
@@ -524,8 +542,12 @@ main:
                                                       < side_effect_values.index(floor)
                              else current
                              for pol in [current.get('policy') if isinstance(current.get('policy'), dict) else {}]
+                             for _wref in [str((((current.get('binding') or {}).get('wfspec') or {}).get('workflow') or {}).get('ref') or '')
+                                           if ((current.get('binding') or {}).get('wfspec') or {}).get('name') == 'tool.run-workflow' else '']
                              for floor in [activity_min_side_effects.get(str(((current.get('binding') or {}).get('activity') or {}).get('type')), default_min_side_effects)
-                                           if isinstance((current.get('binding') or {}).get('activity'), dict) else None]][0]}
+                                           if isinstance((current.get('binding') or {}).get('activity'), dict) else
+                                           next((v for k, v in workflow_min_side_effects.items() if (_wref.startswith(k) if k.endswith('/') else _wref == k)), None)
+                                           if _wref else None]][0]}
                    if current is not None else None }}
             - error: "{{ None if current is not None else {'code': 'not_found', 'message': 'no ' + scope + ' tool ' + sname, 'retryable': False} }}"
 
@@ -699,6 +721,12 @@ main:
                           and any(_atype.startswith(a) if a.endswith('.') else _atype == a for a in activity_allowlist)
                           and side_effect_values.index(_pol.get('side_effects'))
                               < side_effect_values.index(activity_min_side_effects.get(_atype, default_min_side_effects)) else None,
+                     ('workflow ' + run_target + ' must declare side_effects at least '
+                      + next((v for k, v in workflow_min_side_effects.items() if (run_target.startswith(k) if k.endswith('/') else run_target == k)), 'none'))
+                       if run_target and _pol.get('side_effects') in side_effect_values
+                          and side_effect_values.index(_pol.get('side_effects'))
+                              < side_effect_values.index(next((v for k, v in workflow_min_side_effects.items()
+                                                               if (run_target.startswith(k) if k.endswith('/') else run_target == k)), 'none')) else None,
                      ('policy.permission must be one of ' + ', '.join(permission_values))
                        if _pol.get('permission') not in permission_values else None,
                      'policy.idempotent and policy.allow_session_grant must be booleans'

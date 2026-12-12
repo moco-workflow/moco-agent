@@ -17,17 +17,18 @@
 #        action payload {decision} with a pending action  → pending_reply
 #          (approve | approve_session | reject | revise | reply)
 #        a message while an ask_user question is pending    → pending_reply {reply}
+#        an exact yes / no (pending_words) with a pending action → pending_reply {decision}
 #          (kind user_input; a slash command still routes as usual)
 #        empty message                                     → default_profile
 #        slash command (router.slash) for an available one → that profile, rest = query
 #        exactly one available profile                     → it (only_profile)
-#        router.classifier: false                          → default_profile
+#        router.decision: false                          → default_profile
 #   2. classify: ONE decide(qset.route, fallback: llm); both backends down → default
 #   3. interpret: route; sources with noul ≥ source_min_p; clarify when ambiguity ≥
 #      clarify_min_score AND route confidence < min_confidence; tags; signals
 #   4. rewrite, only when needs_context ≥ rewrite_min_p (or, with history, the message
 #      points at something it does not name -- see FOLLOW-UPS) and the profile needs_rewrite:
-#      llm-invoke(decision, prompt.rewrite) as a `sync` child with a 15 s run timeout
+#      llm-invoke(utility, prompt.rewrite) as a `sync` child with a 15 s run timeout
 #      (failure isolation; llm-invoke also takes a timeout_sec now); failure → original
 #   5. clarify text, templated from the top-2 route probabilities; no model call
 # so a first turn or a self-contained follow-up costs one System One call and no
@@ -37,7 +38,7 @@
 # top-1 source asked about, when there is one, rather than the default profile. A
 # deliberate softening of §6.7.3 while source nouls separate weakly (plan-09 §8: on
 # local Laya the right source scored 0.58, the wrong one 0.49); thresholds come from
-# the classifier evaluation (plan-18).
+# the decision model evaluation (plan-18).
 #
 # FOLLOW-UPS: the needs_context noul missed every follow-up tried on local Laya
 # (follow-ups 0.24-0.39, self-contained 0.19-0.31, three wordings; plan-09 §8). So,
@@ -51,7 +52,7 @@
 #
 # RE-VALIDATION (§11.1): whatever the pipeline chose, the route must be an available
 # profile, clarify or pending_reply (pending only with a pending action); sources must
-# be in the catalog. Anything else becomes the default profile. The classifier can at
+# be in the catalog. Anything else becomes the default profile. The decision model can at
 # worst pick a profile the user could have picked.
 # ================================================================================
 
@@ -61,6 +62,26 @@ header:
 
 context:
   pending_labels: {pending_approve: approve, pending_reject: reject, pending_revise: revise}
+  # The exact replies the session's approval prompt asks for ("Reply yes to approve, yes for
+  # this session ..., or no to cancel"), matched after lower-casing and dropping punctuation.
+  # A literal match, not a judgement, so it is a fast path like a slash command: the CPU
+  # decision model sent a bare "yes" to a broadly described profile, and the re-asked tool then
+  # could not open a second pending action (found 2026-12-09, personal-assistant).
+  pending_words:
+    "yes": approve
+    "y": approve
+    "ok": approve
+    "okay": approve
+    "approve": approve
+    "approved": approve
+    "go ahead": approve
+    "yes please": approve
+    "yes go ahead": approve
+    "yes for this session": approve_session
+    "no": reject
+    "n": reject
+    "cancel": reject
+    "reject": reject
   rewrite_timeout_sec: 15
   decided_by: default
   rewritten: null
@@ -107,16 +128,19 @@ main:
         - query: "{{ msg[len(_slash[0][0]):].strip() if _slash and _slash[0][1] in names else msg }}"
         - has_pending: "{{ isinstance(pending_action, dict) and bool(pending_action) }}"
         - _act: "{{ action if isinstance(action, dict) else {} }}"
+        - _word: "{{ pending_words.get(' '.join(re.sub(r'[^a-z ]', ' ', msg.lower()).split())) }}"
         - fast: >-
             {{ {'route': 'pending_reply', 'pending_reply': {'decision': _act['decision'], 'feedback': _act.get('feedback') or msg},
                 'decided_by': 'fast_path'}
                  if has_pending and _act.get('decision') in ['approve', 'approve_session', 'reject', 'revise', 'reply'] else
                {'route': 'pending_reply', 'pending_reply': {'decision': 'reply', 'feedback': msg}, 'decided_by': 'fast_path'}
                  if has_pending and pending_action.get('kind') == 'user_input' and msg and slash_target is None else
+               {'route': 'pending_reply', 'pending_reply': {'decision': _word, 'feedback': msg}, 'decided_by': 'fast_path'}
+                 if has_pending and _word else
                {'route': default_profile, 'decided_by': 'fast_path'} if not msg else
                {'route': slash_target, 'decided_by': 'fast_path'} if slash_target in names else
                {'route': names[0], 'decided_by': 'only_profile'} if len(names) == 1 else
-               {'route': default_profile, 'decided_by': 'fast_path'} if _router.get('classifier') is False else None }}
+               {'route': default_profile, 'decided_by': 'fast_path'} if _router.get('decision') is False else None }}
 
     - task_name: reject-no-profile
       raise:
@@ -273,7 +297,7 @@ main:
         input:
           mode: render_and_chat
           agent_id: "{{ agent_id }}"
-          role: decision
+          role: utility
           models: "{{ (config or {}).get('models') or {} }}"
           prompt: rewrite
           variables: {message: "{{ query }}", history: "{{ router_view }}"}

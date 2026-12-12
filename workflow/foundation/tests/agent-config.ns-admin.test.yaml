@@ -50,6 +50,7 @@ test_cases:
       - {step_name: read-agent-tier, _: null}
       - {step_name: read-user-tier, _: null}
       - {step_name: resolve-namespace-admin, _: {namespace_id: team-a, is_admin: true}}
+      - {step_name: read-tier-fresh, _: null}
       - {step_name: write-agent-tier, _: null}
     expect:
       assert:

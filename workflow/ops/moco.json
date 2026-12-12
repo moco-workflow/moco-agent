@@ -1,7 +1,7 @@
 {
     "wfspec_package_name": "agent-harness-ops",
-    "wfspec_package_version": "0.13.0",
-    "wfspec_description": "Agent harness - Offline: agent-janitor, agent-schedules, keep-warm, conformance-kit. Part of the agent-harness-* package set; see moco-agent/docs/plan-00-overview.md.",
+    "wfspec_package_version": "0.14.0",
+    "wfspec_description": "Agent harness - Offline: agent-janitor, agent-schedules, keep-warm, conformance-kit. Part of the agent-harness-* package set; see moco-agent/docs/plan/plan-00-overview.md.",
     "share_to_all": true,
     "sources": [
         "src/**/*.yaml"

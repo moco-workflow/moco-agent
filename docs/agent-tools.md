@@ -126,6 +126,13 @@ shared workflow, as the chatting user.
 - `full` reaches deploy, secrets, state, schedules, shell and the coding agents too; those
   always ask for approval and never offer a session grant. The platform's own deploy
   authorization (P-3) still applies to every call, which runs as the user.
+- The built-in toolset **`moco-solve`** adds `moco_assess`: the model lists a plan's steps and the
+  activity or workflow each would use, and gets back `FEASIBLE`, `FEASIBLE_WITH_GAPS` or
+  `NOT_FEASIBLE` with each step's status (design §6.17.7). Pinned tools count towards a profile's
+  `max_selected`, so an agent that enables it should raise that (personal-assistant uses 10).
+- Workflow tools that wrap deploy or run drafts (the `moco-evolve` publish / release / build /
+  run_draft / test tools) are never offered looser than `write` / `external`, whatever their
+  declaration says (`tool-registry` `workflow_min_side_effects`).
 
 ## How to control tools
 

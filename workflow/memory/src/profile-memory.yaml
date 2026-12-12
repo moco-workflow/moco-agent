@@ -17,7 +17,7 @@
 #                          "I use"), else fact
 #                forget    memory forget {query}
 #                list      memory list (the user scope, active items)
-#                none      handoff to the router's default profile: the classifier
+#                none      handoff to the router's default profile: the decision model
 #                          routed a message that is not about memory
 #   3. answer    a templated sentence saying what changed -- the user can always
 #                see and remove what the agent holds (§6.4.7). No chat-model call.
@@ -38,7 +38,7 @@ context:
   command: none
   act_result: {}
   decision_result: {}
-  usage: {llm_calls: 0, classifier_calls: 0, tool_calls: 0, tokens_in: 0, tokens_out: 0, elapsed_ms: 0}
+  usage: {llm_calls: 0, decision_calls: 0, tool_calls: 0, tokens_in: 0, tokens_out: 0, elapsed_ms: 0}
 
 input:
   agent_id:
@@ -93,7 +93,7 @@ main:
             {{ (((decision_result.get('data') or {}).get('choices') or {}).get('command')) if decision_result.get('ok') else 'none' }}
         - command: "{{ command if command in ['remember', 'forget', 'list', 'none'] else 'none' }}"
         - statement: "{{ re.sub(lead_in, '', str(query or '')).strip() }}"
-        - usage: "{{ dict(usage, classifier_calls=1 if (decision_result.get('data') or {}).get('decided_by') == 'system_one' else 0, llm_calls=1 if (decision_result.get('data') or {}).get('decided_by') == 'llm' else 0) }}"
+        - usage: "{{ dict(usage, decision_calls=1 if (decision_result.get('data') or {}).get('decided_by') == 'system_one' else 0, llm_calls=1 if (decision_result.get('data') or {}).get('decided_by') == 'llm' else 0) }}"
 
     - task_name: do-remember
       skip_if: "{{ command != 'remember' or not statement }}"

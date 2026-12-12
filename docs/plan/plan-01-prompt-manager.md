@@ -27,10 +27,10 @@ plan-05).
 | --- | --- | --- |
 | `prompt-render.yaml` | `render {name, variables, resolved_refs}`, `list`, `resolve_names {agent_id, names, overrides}` | `render` looks `name` up in `resolved_refs` and runs the concrete wfspec as an **`inline`** child (design §4.3: no timeout or isolation needed, ~3 ms vs ~0.2 s); stamps `name` and `version`. A name missing from `resolved_refs` raises. `resolve_names` is the resolution logic, called only by `agent-registry load`. |
 | `prompt.system.base.yaml` | — | Harness rules: citation discipline, refusal policy, tool etiquette, `<data>` fence rule, memory is background. Takes `persona_messages`, `persona_text` (clamped to 2000). |
-| `prompt.rewrite.yaml` | — | decision role; `schema` for JSON output. |
+| `prompt.rewrite.yaml` | — | utility role; `schema` for JSON output. |
 | `prompt.loop.yaml` | — | Render `context_bundle.blocks` + loop `messages` into chat messages; memory blocks under "background, not a source". Variables `context_bundle, passages, messages, tools_offered, forced_final`, shared with `rag.answer` because the loop renders whichever prompt the profile names. **Its header defines the block contract** context-builder must produce (plan-08). Tool etiquette lives in `system.base` (`tools_offered`). |
 | `prompt.rag.answer.yaml` | — | Runs `prompt.loop` inline, then adds the rag rules and the passages (numbered by their `n`, attributed, clamped, fenced) to the system message. `answer_schema` is null: the answer is markdown with `[n]`. Port from `rag-qa-agent.yaml`. |
-| `prompt.summarize.yaml`, `prompt.session.title.yaml` | — | decision role. |
+| `prompt.summarize.yaml`, `prompt.session.title.yaml` | — | utility role. |
 | `prompt.memory.extract.yaml` (phase 2), `prompt.memory.merge.yaml` (phase 3, promotion only), `prompt.episode.digest.yaml` (phase 3) | — | schema-typed output. |
 | `prompt.decide.fallback.yaml` | — | Turns any qset into a JSON schema with the `{nouls, choices, scores}` shape (used by plan-02). |
 | `qset.route.yaml` | — | §7.2 table; conditional questions. Port and generalise `query-analyzer.yaml`. Variables: `message, history, profiles, sources, offer_sources, pending_action, previous_answer, is_guest, long_term_memory, episodes, max_questions (10)`; returns `trace: {question_count, dropped_sources}` beside the request. Route labels are positional `profile_<i>` (+ `pending_*`), all in `keymap`. |
@@ -114,10 +114,10 @@ fallback), `loop.single`/`loop.react` → `loop`, `qset.memory.rerank`, `qset.co
   child by `task_name` (`render-prompt`); integration runs on the dev stage.
 - `qset.route`'s source pre-filter is plain word overlap (name, description, keywords). Good
   enough to keep the right source in the 4+ slots for small catalogs; revisit with the
-  classifier evaluation if catalogs grow past ~10 sources.
+  decision model evaluation if catalogs grow past ~10 sources.
 - System One order sensitivity: sorting keys is mandatory; a qset that forgets it produces
   thresholds that differ between `--in-memory` and Temporal.
-- Keep the model role out of the prompt files and pass it from the caller: `decision` is an
+- Keep the model role out of the prompt files and pass it from the caller: `utility` is an
   optional alias of `inference` (§6.2.1).
 
 ## 9. Done when

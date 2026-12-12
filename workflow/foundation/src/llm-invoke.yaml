@@ -13,9 +13,9 @@
 #                                                                 prompt_version}
 #
 # Code names a ROLE, never a model (§6.2.1). `models` is the resolved
-# `config.models` block; this file turns a role into an endpoint. The `decision`
-# role is an optional alias (S13): when `models.decision` is null it resolves to
-# the inference model with `models.decision_default_max_tokens` (600).
+# `config.models` block; this file turns a role into an endpoint. The `utility`
+# role is an optional alias (S13): when `models.utility` is null it resolves to
+# the inference model with `models.utility_default_max_tokens` (600).
 #
 # A call may override only `max_tokens` and `timeout_sec`. Model, endpoint and
 # temperature come from config, so a caller cannot quietly switch models.
@@ -42,15 +42,21 @@
 # additionalProperties: false, items, minLength, minimum, maximum. Anything else in
 # a schema is ignored. `parsed` is null unless the reply validated.
 #
-# PLATFORM GAPS this file works around (see plan-02 §8):
-#   - openai.chat.completions returns only the assistant message: no `usage` and
-#     no `finish_reason`. Token counts are ESTIMATED (chars / 4) and flagged
-#     `usage.estimated: true`; `finish_reason` is null.
-#   - (fixed 2026-10-16) activity timeouts CAN be expressions: every model request
-#     is bounded by the call's timeout_sec, else models.<role>.timeout_sec, else
-#     100 s. A caller with a budget (the agent loop) passes what is left of it.
-#   - the activity's temperature field is spelled `temporature`.
-#   - `tool_choice` accepts only a literal, never an expression (phase 2 issue).
+# USAGE: the activity returns the assistant message plus `finish_reason` and the
+# endpoint's `usage` (P20, resolved 2026-12-08). When every request that completed
+# reported usage, tokens_in / tokens_out are their prompt / completion sums and
+# `usage.estimated` is false. Otherwise (an endpoint that reports none) they are
+# ESTIMATED as chars / 4 and flagged `usage.estimated: true`. A request that failed
+# (timeout, provider error) reports nothing either way.
+#
+# TOOL_CHOICE is passed to the model and fallback requests, never to the repair
+# request (that one must answer JSON, not call a tool).
+#
+# PLATFORM GAP: the activity's temperature field is spelled `temporature`.
+#
+# TIMEOUT: every model request is bounded by the call's timeout_sec, else
+# models.<role>.timeout_sec, else 100 s. A caller with a budget (the agent loop)
+# passes what is left of it.
 #
 # Secrets (P11): `apikey_secret_key` is a NAME, passed through; the activity
 # resolves it on every call and nothing here ever holds its value.
@@ -62,7 +68,7 @@ header:
 
 context:
   valid_modes: ["chat", "render_and_chat"]
-  known_roles: ["inference", "decision"]
+  known_roles: ["inference", "utility"]
   repair_note: >-
     Your previous reply was not valid JSON matching the required schema. Problems:
     {errors}. Reply again with corrected JSON only: no prose, no code fences.
@@ -111,6 +117,8 @@ functions:
       message: "{{ message }}"
       content: "{{ content }}"
       tool_calls: "{{ tool_calls }}"
+      finish_reason: "{{ finish_reason }}"
+      usage: "{{ usage }}"
     main:
       task_name: classify-result
       set:
@@ -134,6 +142,9 @@ functions:
         - message: "{{ (str(call_result.get('error_message', '')) if isinstance(call_result, dict) else 'no result') if failed else '' }}"
         - content: "{{ (call_result.get('content') or '') if not failed else '' }}"
         - tool_calls: "{{ (call_result.get('tool_calls') or []) if not failed else [] }}"
+        - finish_reason: "{{ call_result.get('finish_reason') if not failed else None }}"
+        # None when the endpoint reports no usage: shape-result then estimates.
+        - usage: "{{ call_result.get('usage') if not failed and isinstance(call_result.get('usage'), dict) else None }}"
 
   # Parse a reply as JSON (tolerating a ```json fence) and check it against the
   # schema subset in the header. `errors` is empty exactly when `parsed` is good.
@@ -247,23 +258,20 @@ main:
         - schema: "{{ rendered.get('schema') }}"
         - prompt_version: "{{ rendered.get('version') }}"
 
-    # Role → endpoint, including the decision alias. Only max_tokens is taken
+    # Role → endpoint, including the utility alias. Only max_tokens is taken
     # from the call; everything else is config.
     - task_name: resolve-role
       set:
         - _models: "{{ models or {} }}"
-        - _aliased: "{{ role == 'decision' and not _models.get('decision') }}"
+        - _aliased: "{{ role == 'utility' and not _models.get('utility') }}"
         - model_cfg#: >-
             {{ dict(_models.get('inference') or {},
-                    max_tokens=_models.get('decision_default_max_tokens') or 600)
+                    max_tokens=_models.get('utility_default_max_tokens') or 600)
                if _aliased else (_models.get(role) or {}) }}
         - effective_max_tokens: "{{ int(max_tokens) if max_tokens else model_cfg.get('max_tokens') }}"
         - call_timeout#: "{{ max(1, int(timeout_sec or model_cfg.get('timeout_sec') or 100)) }}"
         - valid_messages: "{{ isinstance(messages, list) and len(messages) > 0 }}"
-        # tool_choice cannot be templated into the activity (the schema takes
-        # only a literal enum or object), so phase 2 adds one literal variant
-        # per value. Until then a non-null tool_choice is refused, not ignored.
-        - valid_input: "{{ valid_messages and tool_choice is None }}"
+        - valid_input: "{{ valid_messages }}"
         - started_at: "{{ now() }}"
 
     # A role with no endpoint configured is misconfiguration: raise, don't
@@ -280,9 +288,7 @@ main:
       set:
         - error:
             code: invalid_input
-            message: >-
-              {{ 'messages must be a non-empty list' if not valid_messages
-                 else 'tool_choice is not supported before phase 2' }}
+            message: messages must be a non-empty list
             retryable: false
 
     # ── request 1: the configured model ─────────────────────────────────────
@@ -296,6 +302,7 @@ main:
           model_name: "{{ model_cfg.get('model') }}"
           messages: "{{ messages }}"
           tools: "{{ tools or None }}"
+          tool_choice: "{{ tool_choice }}"
           response_format: "{{ response_format }}"
           max_tokens: "{{ effective_max_tokens }}"
           temporature: "{{ model_cfg.get('temperature') }}"
@@ -342,6 +349,7 @@ main:
           model_name: "{{ model_cfg.get('fallback_model') }}"
           messages: "{{ messages }}"
           tools: "{{ tools or None }}"
+          tool_choice: "{{ tool_choice }}"
           response_format: "{{ response_format }}"
           max_tokens: "{{ effective_max_tokens }}"
           temporature: "{{ model_cfg.get('temperature') }}"
@@ -449,17 +457,23 @@ main:
         - _code: "{{ outcome['code'] if _failed else ('invalid_json' if _invalid_json else None) }}"
         - misconfig#: "{{ ('llm-invoke auth failure for role ' + role + ': ' + outcome['text'][:300]) if _code == 'auth' else None }}"
         - elapsed_ms: "{{ int((now() - started_at).total_seconds() * 1000) }}"
-        # Estimated: the activity does not return usage (see header). Every
-        # request is counted, the repair with its two extra messages.
+        # The requests that completed, and whether every one reported usage (see header).
+        - _done: "{{ [r for r in [call_result, fallback_result, repair_result] if isinstance(r, dict) and r.get('result') != 'error'] }}"
+        - _real: "{{ bool(_done) and all(isinstance(r.get('usage'), dict) for r in _done) }}"
+        # The estimate counts every request, the repair with its two extra messages.
         - _chars_in: "{{ sum(len(str(m.get('content') or '')) for m in messages if isinstance(m, dict)) }}"
         - usage#:
             role: "{{ role }}"
             model: "{{ used_model }}"
             max_tokens: "{{ effective_max_tokens }}"
             calls: "{{ calls }}"
-            tokens_in: "{{ (_chars_in * calls) // 4 }}"
-            tokens_out: "{{ len(outcome['content']) // 4 }}"
-            estimated: true
+            tokens_in: >-
+              {{ sum(int(r['usage'].get('prompt_tokens') or 0) for r in _done) if _real
+                 else (_chars_in * calls) // 4 }}
+            tokens_out: >-
+              {{ sum(int(r['usage'].get('completion_tokens') or 0) for r in _done) if _real
+                 else len(outcome['content']) // 4 }}
+            estimated: "{{ not _real }}"
             elapsed_ms: "{{ elapsed_ms }}"
         - ok: "{{ _code is None }}"
         - data: >-
@@ -467,7 +481,7 @@ main:
                {'content': outcome['content'],
                 'parsed': parse['parsed'] if schema else None,
                 'tool_calls': outcome['tool_calls'],
-                'finish_reason': None,
+                'finish_reason': outcome['finish_reason'],
                 'model': used_model,
                 'usage': usage,
                 'elapsed_ms': elapsed_ms,

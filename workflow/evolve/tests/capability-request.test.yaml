@@ -1,0 +1,154 @@
+test_type: integration-test
+
+# capability-request (design §6.17.6, plan-20 G4): file creates or votes (compare-and-set),
+# visibility by role, the status state machine (every legal and illegal move), reconcile.
+# access identify and every state call are mocked by task name.
+
+wfspec:
+  name: capability-request
+
+test_data:
+  admin: &admin {ok: true, data: {role: admin}}
+  user: &user {ok: true, data: {role: user}}
+  guest: &guest {ok: true, data: {role: guest}}
+  slack_req: &slack_req {title: "Post to Slack", problem: "Users want summaries posted to a Slack channel.", activity_type: slack.post_message, side_effects: external, user_story: "post the daily report"}
+  row_open: &row_open {schema_version: 1, slug: slack-post-message, title: "Post to Slack", problem: p, proposed_contract: {activity_type: slack.post_message, input_schema: null, output_schema: null, side_effects: external, worker_type: null}, user_stories: ["post the daily report"], evidence: [], requesters: [someone], votes: 1, status: open, note: "", created_at: t, created_by: someone, updated_at: t, updated_by: someone}
+
+test_cases:
+  - id: file-creates-an-open-request-slugged-by-activity-type
+    input: {mode: file, agent_id: pa, request: *slack_req}
+    mocks:
+      - {step_name: identify-caller, _: *user}
+      - {step_name: read-fresh, _: {value: null, version: 0}}
+      - {step_name: write-filed, _: "{{ {'ok': True} if cur_version == 0 and new_row['status'] == 'open' and new_row['slug'] == 'slack-post-message' else 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == True and data['created'] == True and data['request']['votes'] == 1 and data['request']['proposed_contract']['activity_type'] == 'slack.post_message' }}"
+
+  - id: filing-the-same-need-again-is-a-vote
+    input: {mode: file, agent_id: pa, request: {title: "Slack messages", problem: "Another wording.", activity_type: slack.post_message, evidence: "asked twice this week"}}
+    mocks:
+      - {step_name: identify-caller, _: *user}
+      - {step_name: read-fresh, _: {value: *row_open, version: 4}}
+      - {step_name: write-filed, _: "{{ {'ok': True} if cur_version == 4 else 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == True and data['created'] == False and data['voted'] == True and data['request']['votes'] == 2 }}"
+        - "{{ data['request']['title'] == 'Post to Slack' and data['request']['evidence'] == ['asked twice this week'] and len(data['request']['requesters']) == 2 }}"
+
+  - id: a-write-conflict-on-every-attempt-is-a-retryable-error
+    input: {mode: file, agent_id: pa, request: *slack_req}
+    mocks:
+      - {step_name: identify-caller, _: *user}
+      - {step_name: read-fresh, _: {value: *row_open, version: 4}}
+      - {step_name: write-filed, _: {ok: false, code: conflict}}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'conflict' and error['retryable'] == True }}"
+
+  - id: a-guest-cannot-file
+    input: {mode: file, agent_id: pa, request: *slack_req}
+    mocks:
+      - {step_name: identify-caller, _: *guest}
+      - {step_name: read-fresh, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'forbidden' }}"
+
+  - id: a-request-needs-title-and-problem
+    input: {mode: file, agent_id: pa, request: {title: "x"}}
+    mocks:
+      - {step_name: identify-caller, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'invalid_input' }}"
+
+  - id: a-user-lists-only-their-own-requests-an-admin-all
+    input: {mode: list, agent_id: pa}
+    mocks:
+      - {step_name: identify-caller, _: *user}
+      - {step_name: list-keys, _: [{key: "request:slack-post-message"}]}
+      - {step_name: read-row, _: *row_open}
+    expect:
+      assert:
+        - "{{ ok == True and data['requests'] == [] }}"
+
+  - id: an-admin-lists-every-request
+    input: {mode: list, agent_id: pa, status: open}
+    mocks:
+      - {step_name: identify-caller, _: *admin}
+      - {step_name: list-keys, _: [{key: "request:slack-post-message"}]}
+      - {step_name: read-row, _: *row_open}
+    expect:
+      assert:
+        - "{{ ok == True and [r['slug'] for r in data['requests']] == ['slack-post-message'] }}"
+
+  - id: a-user-cannot-set-status
+    input: {mode: set_status, agent_id: pa, slug: slack-post-message, to: accepted}
+    mocks:
+      - {step_name: identify-caller, _: *user}
+      - {step_name: read-one, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'forbidden' }}"
+
+  # Every legal move from open, and the illegal ones (state machine rule).
+  - id: open-to-accepted-is-legal
+    input: {mode: set_status, agent_id: pa, slug: slack-post-message, to: accepted, note: "on the roadmap"}
+    mocks:
+      - {step_name: identify-caller, _: *admin}
+      - {step_name: read-one, _: {value: *row_open, version: 2}}
+      - {step_name: write-status, _: "{{ {'ok': True} if new_row['status'] == 'accepted' and cur_version == 2 else 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == True and data['request']['status'] == 'accepted' and data['request']['note'] == 'on the roadmap' }}"
+
+  - id: open-to-delivered-stamps-delivered-at
+    input: {mode: set_status, agent_id: pa, slug: slack-post-message, to: delivered}
+    mocks:
+      - {step_name: identify-caller, _: *admin}
+      - {step_name: read-one, _: {value: *row_open, version: 2}}
+      - {step_name: write-status, _: {ok: true}}
+    expect:
+      assert:
+        - "{{ ok == True and data['request']['status'] == 'delivered' and bool(data['request']['delivered_at']) }}"
+
+  - id: delivered-is-terminal
+    input: {mode: set_status, agent_id: pa, slug: slack-post-message, to: open}
+    mocks:
+      - {step_name: identify-caller, _: *admin}
+      - {step_name: read-one, _: {value: {schema_version: 1, slug: slack-post-message, status: delivered, requesters: []}, version: 3}}
+      - {step_name: write-status, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'invalid_state' }}"
+
+  - id: declined-can-reopen-but-not-be-delivered
+    input: {mode: set_status, agent_id: pa, slug: slack-post-message, to: delivered}
+    mocks:
+      - {step_name: identify-caller, _: *admin}
+      - {step_name: read-one, _: {value: {schema_version: 1, slug: slack-post-message, status: declined, requesters: []}, version: 3}}
+      - {step_name: write-status, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'invalid_state' }}"
+
+  - id: an-unknown-request-is-not-found
+    input: {mode: set_status, agent_id: pa, slug: nothing-here, to: accepted}
+    mocks:
+      - {step_name: identify-caller, _: *admin}
+      - {step_name: read-one, _: {value: null, version: 0}}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'not_found' }}"
+
+  - id: reconcile-delivers-pending-requests-whose-activity-exists
+    input: {mode: reconcile, agent_id: pa, activity_types: [http.request, slack.post_message]}
+    mocks:
+      - {step_name: identify-caller, _: *admin}
+      - {step_name: list-keys, _: [{key: "request:slack-post-message"}, {key: "request:fax-send"}]}
+      - {step_name: read-row, _: "{{ {'schema_version': 1, 'slug': 'slack-post-message', 'status': 'open', 'proposed_contract': {'activity_type': 'slack.post_message'}, 'requesters': []} if req_key == 'request:slack-post-message' else {'schema_version': 1, 'slug': 'fax-send', 'status': 'open', 'proposed_contract': {'activity_type': 'fax.send'}, 'requesters': []} }}"}
+      - {step_name: write-delivered-row, _: {ok: true}}
+    expect:
+      assert:
+        - "{{ ok == True and data['delivered'] == ['slack-post-message'] }}"

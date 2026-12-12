@@ -113,6 +113,16 @@ test_cases:
       assert:
         - "{{ ok == False and error['code'] == 'invalid_input' }}"
 
+  - id: a-tool-case-needs-something-to-check
+    input: {mode: save_case, agent_id: moco, case: {id: t1, kind: tool, q: "fetch a page"}}
+    mocks:
+      - {step_name: identify-caller, _: {ok: true, data: {role: admin}}}
+      - {step_name: read-current-case, _: null}
+      - {step_name: write-case, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'invalid_input' and 'tool case' in error['message'] }}"
+
   - id: an-unknown-kind-is-invalid
     input: {mode: save_case, agent_id: moco, case: {id: x, kind: essay, q: "q"}}
     mocks:

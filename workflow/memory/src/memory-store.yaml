@@ -103,6 +103,9 @@ context:
   episode_text_chars: 1500
   max_tags: 8
   max_evidence: 10
+  cas_attempts: 3
+  cur_ver: 0
+  item_conflict: false
   default_list_limit: 50
   hash_mod: 2305843009213693951
   schema_version: 1
@@ -394,89 +397,117 @@ main:
     # ══════════════════════════════════════════════════════════════════════
     # ONE ITEM — get, save, add_evidence, retire, resolve_conflict, feedback
     # ══════════════════════════════════════════════════════════════════════
+    # Read, plan and write under compare-and-set (P15): the curator and `remember` can write
+    # the same item. On a conflict the item is re-read and re-planned -- the merge is additive,
+    # so both writers' evidence survives -- up to cas_attempts times.
     - task_name: mode-item
       skip_if: "{{ not proceed or mode not in key_modes }}"
       tasks:
-        - task_name: read-current
-          activity:
-            type: builtin.state.get_state
-            input: {in_global_ns: "{{ ns_global }}", namespace: "{{ namespace }}", key: "{{ mkey }}"}
-          output:
-            set:
-              - current: >-
-                  {{ _ if isinstance(_, dict) and _.get('schema_version', 0) in supported_schema_versions else None }}
+        - task_name: item-cas
+          loop:
+            in: "{{ range(1 if mode == 'get' else cas_attempts) }}"
+            foreach: cas_attempt
+            do:
+              tasks:
+                - task_name: read-current
+                  activity:
+                    type: builtin.state.get_state_with_ts
+                    input: {in_global_ns: "{{ ns_global }}", namespace: "{{ namespace }}", key: "{{ mkey }}"}
+                  output:
+                    set:
+                      - _row: "{{ _ if isinstance(_, dict) else {} }}"
+                      - cur_ver: "{{ int(_row.get('version') or 0) }}"
+                      - item_conflict: false
+                      - current: >-
+                          {{ _row.get('value') if isinstance(_row.get('value'), dict)
+                             and _row['value'].get('schema_version', 0) in supported_schema_versions else None }}
 
-        - task_name: plan-item
+                - task_name: plan-item
+                  set:
+                    - _st: "{{ (current or {}).get('status') }}"
+                    - _ev_in: "{{ [e for e in (evidence if mode == 'add_evidence' else (itm.get('evidence') or [])) if isinstance(e, dict)] }}"
+                    # Evidence: one entry per session+turn, newest last, at most max_evidence.
+                    - _ev: >-
+                        {{ list({(str(e.get('session_id')), str(e.get('turn'))): dict(e, ts=e.get('ts') or now_iso)
+                                 for e in ((current or {}).get('evidence') or []) + _ev_in}.values())[-max_evidence:] }}
+                    - _k: "{{ mkey.split(':')[1] if mkey.count(':') == 2 else item_kind }}"
+                    - _tags: >-
+                        {{ list(dict.fromkeys(t for t in (re.sub(r'[^a-z0-9-]+', '-', str(x).lower()).strip('-') for x in (itm.get('tags') or [])) if t))[:max_tags] }}
+                    - _status_in: "{{ str(itm.get('status') or 'active') }}"
+                    - problem#: >-
+                        {{ None if mode == 'get' and current is not None else
+                           ('not_found', 'no ' + sc + ' memory item ' + mkey) if mode != 'save' and current is None else
+                           ('invalid_state', mkey + ' is retired') if mode in ['save', 'add_evidence', 'retire', 'feedback'] and _st == 'retired' else
+                           ('invalid_input', 'status must be active or conflicted') if mode == 'save' and _status_in not in ['active', 'conflicted'] else
+                           ('invalid_input', 'to must be active or retired') if mode == 'resolve_conflict' and to not in ['active', 'retired'] else
+                           ('invalid_state', mkey + ' is ' + str(_st) + ', not conflicted') if mode == 'resolve_conflict' and _st != 'conflicted' else
+                           ('invalid_input', 'delta must be a positive number') if mode == 'feedback' and not (isinstance(delta, (int, float)) and not isinstance(delta, bool) and delta > 0) else None }}
+                    - created: "{{ mode == 'save' and current is None and problem is None }}"
+                    - new_row: >-
+                        {{ None if problem is not None or mode == 'get' else
+                           {'schema_version': schema_version, 'key': mkey, 'kind': _k, 'slug': mkey.split(':')[2], 'scope': sc,
+                            'title': str(itm.get('title') or (current or {}).get('title') or '').strip()[:title_chars],
+                            'text': str(itm.get('text') or (current or {}).get('text') or '').strip()[:(episode_text_chars if _k == 'episode' else text_chars)],
+                            'tags': _tags or list((current or {}).get('tags') or []),
+                            'pinned': bool(itm.get('pinned')) or bool((current or {}).get('pinned')),
+                            'evidence': _ev,
+                            'sources': list(itm.get('sources') or (current or {}).get('sources') or [])[:10],
+                            'status': _status_in,
+                            'conflicts_with': list(itm.get('conflicts_with') or (current or {}).get('conflicts_with') or []),
+                            'supersedes': list(itm.get('supersedes') or (current or {}).get('supersedes') or []),
+                            'negative_feedback': float((current or {}).get('negative_feedback') or 0),
+                            'created_at': (current or {}).get('created_at') or now_iso, 'updated_at': now_iso,
+                            'last_used_at': (current or {}).get('last_used_at'), 'updated_by': uid}
+                             if mode == 'save' else
+                           dict(current, evidence=_ev, updated_at=now_iso, schema_version=schema_version) if mode == 'add_evidence' else
+                           dict(current, status='retired', retired_reason=str(reason or 'retired'), updated_at=now_iso, schema_version=schema_version)
+                             if mode == 'retire' else
+                           dict(current, status=to, conflicts_with=[] if to == 'active' else list(current.get('conflicts_with') or []),
+                                updated_at=now_iso, schema_version=schema_version) if mode == 'resolve_conflict' else
+                           dict(current, negative_feedback=float(current.get('negative_feedback') or 0) + float(delta), schema_version=schema_version) }}
+                    - cap_group: "{{ ('user_episode' if _k == 'episode' else 'user') if sc == 'user' else 'agent' }}"
+
+                # A new item may push the scope over its cap: count keys first (cheap).
+                - task_name: count-scope-keys
+                  skip_if: "{{ not created }}"
+                  activity:
+                    type: builtin.state.list_states
+                    input:
+                      in_global_ns: "{{ ns_global }}"
+                      namespace: "{{ namespace }}"
+                      key_pattern: "{{ 'mem:episode:*' if cap_group == 'user_episode' else 'mem:*' }}"
+                      topic_pattern: memory
+                  output:
+                    set:
+                      - cap_keys: >-
+                          {{ [r.get('key') for r in (_ or []) if isinstance(r, dict) and str(r.get('key', '')).startswith('mem:')
+                              and (cap_group == 'agent' or (str(r.get('key')).startswith('mem:episode:')) == (cap_group == 'user_episode'))] }}
+
+                - task_name: write-item
+                  skip_if: "{{ new_row is None }}"
+                  activity:
+                    type: builtin.state.set_state
+                    input:
+                      in_global_ns: "{{ ns_global }}"
+                      namespace: "{{ namespace }}"
+                      key: "{{ mkey }}"
+                      value: "{{ new_row }}"
+                      topic: memory
+                      expected_version: "{{ cur_ver }}"
+                  output:
+                    set:
+                      - item_conflict: "{{ isinstance(_, dict) and _.get('ok') is False }}"
+
+                - task_name: item-written
+                  raise: {if: "{{ new_row is None or not item_conflict }}", type: break}
+
+        # Still conflicting after cas_attempts: report it (retryable) and write nothing more.
+        - task_name: item-conflict
+          skip_if: "{{ not item_conflict }}"
           set:
-            - _st: "{{ (current or {}).get('status') }}"
-            - _ev_in: "{{ [e for e in (evidence if mode == 'add_evidence' else (itm.get('evidence') or [])) if isinstance(e, dict)] }}"
-            # Evidence: one entry per session+turn, newest last, at most max_evidence.
-            - _ev: >-
-                {{ list({(str(e.get('session_id')), str(e.get('turn'))): dict(e, ts=e.get('ts') or now_iso)
-                         for e in ((current or {}).get('evidence') or []) + _ev_in}.values())[-max_evidence:] }}
-            - _k: "{{ mkey.split(':')[1] if mkey.count(':') == 2 else item_kind }}"
-            - _tags: >-
-                {{ list(dict.fromkeys(t for t in (re.sub(r'[^a-z0-9-]+', '-', str(x).lower()).strip('-') for x in (itm.get('tags') or [])) if t))[:max_tags] }}
-            - _status_in: "{{ str(itm.get('status') or 'active') }}"
-            - problem#: >-
-                {{ None if mode == 'get' and current is not None else
-                   ('not_found', 'no ' + sc + ' memory item ' + mkey) if mode != 'save' and current is None else
-                   ('invalid_state', mkey + ' is retired') if mode in ['save', 'add_evidence', 'retire', 'feedback'] and _st == 'retired' else
-                   ('invalid_input', 'status must be active or conflicted') if mode == 'save' and _status_in not in ['active', 'conflicted'] else
-                   ('invalid_input', 'to must be active or retired') if mode == 'resolve_conflict' and to not in ['active', 'retired'] else
-                   ('invalid_state', mkey + ' is ' + str(_st) + ', not conflicted') if mode == 'resolve_conflict' and _st != 'conflicted' else
-                   ('invalid_input', 'delta must be a positive number') if mode == 'feedback' and not (isinstance(delta, (int, float)) and not isinstance(delta, bool) and delta > 0) else None }}
-            - created: "{{ mode == 'save' and current is None and problem is None }}"
-            - new_row: >-
-                {{ None if problem is not None or mode == 'get' else
-                   {'schema_version': schema_version, 'key': mkey, 'kind': _k, 'slug': mkey.split(':')[2], 'scope': sc,
-                    'title': str(itm.get('title') or (current or {}).get('title') or '').strip()[:title_chars],
-                    'text': str(itm.get('text') or (current or {}).get('text') or '').strip()[:(episode_text_chars if _k == 'episode' else text_chars)],
-                    'tags': _tags or list((current or {}).get('tags') or []),
-                    'pinned': bool(itm.get('pinned')) or bool((current or {}).get('pinned')),
-                    'evidence': _ev,
-                    'sources': list(itm.get('sources') or (current or {}).get('sources') or [])[:10],
-                    'status': _status_in,
-                    'conflicts_with': list(itm.get('conflicts_with') or (current or {}).get('conflicts_with') or []),
-                    'supersedes': list(itm.get('supersedes') or (current or {}).get('supersedes') or []),
-                    'negative_feedback': float((current or {}).get('negative_feedback') or 0),
-                    'created_at': (current or {}).get('created_at') or now_iso, 'updated_at': now_iso,
-                    'last_used_at': (current or {}).get('last_used_at'), 'updated_by': uid}
-                     if mode == 'save' else
-                   dict(current, evidence=_ev, updated_at=now_iso, schema_version=schema_version) if mode == 'add_evidence' else
-                   dict(current, status='retired', retired_reason=str(reason or 'retired'), updated_at=now_iso, schema_version=schema_version)
-                     if mode == 'retire' else
-                   dict(current, status=to, conflicts_with=[] if to == 'active' else list(current.get('conflicts_with') or []),
-                        updated_at=now_iso, schema_version=schema_version) if mode == 'resolve_conflict' else
-                   dict(current, negative_feedback=float(current.get('negative_feedback') or 0) + float(delta), schema_version=schema_version) }}
-            - cap_group: "{{ ('user_episode' if _k == 'episode' else 'user') if sc == 'user' else 'agent' }}"
-
-        # A new item may push the scope over its cap: count keys first (cheap).
-        - task_name: count-scope-keys
-          skip_if: "{{ not created }}"
-          activity:
-            type: builtin.state.list_states
-            input:
-              in_global_ns: "{{ ns_global }}"
-              namespace: "{{ namespace }}"
-              key_pattern: "{{ 'mem:episode:*' if cap_group == 'user_episode' else 'mem:*' }}"
-              topic_pattern: memory
-          output:
-            set:
-              - cap_keys: >-
-                  {{ [r.get('key') for r in (_ or []) if isinstance(r, dict) and str(r.get('key', '')).startswith('mem:')
-                      and (cap_group == 'agent' or (str(r.get('key')).startswith('mem:episode:')) == (cap_group == 'user_episode'))] }}
-
-        - task_name: write-item
-          skip_if: "{{ new_row is None }}"
-          activity:
-            type: builtin.state.set_state
-            input:
-              in_global_ns: "{{ ns_global }}"
-              namespace: "{{ namespace }}"
-              key: "{{ mkey }}"
-              value: "{{ new_row }}"
-              topic: memory
+            - problem: "{{ ('conflict', mkey + ' kept changing under concurrent writers') }}"
+            - new_row:
+            - created: false
 
         # The promotion pool (header). Best effort: the item row is the truth.
         - task_name: write-pool-row
@@ -631,7 +662,7 @@ main:
       skip_if: "{{ not proceed or mode not in key_modes + ['enforce_caps'] }}"
       set:
         - ok: "{{ problem is None }}"
-        - error: "{{ None if problem is None else {'code': problem[0], 'message': problem[1], 'retryable': False} }}"
+        - error: "{{ None if problem is None else {'code': problem[0], 'message': problem[1], 'retryable': problem[0] == 'conflict'} }}"
         - data: >-
             {{ None if problem is not None else
                {'evicted': [k for k in evicted if k not in decayed], 'decayed': decayed} if mode == 'enforce_caps' else

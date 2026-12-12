@@ -171,8 +171,8 @@ into the summary (`summary_upto_turn` 8) and applied in `idle`.
   applied in `delivering`; compactor failure → degraded path.
 - Budget: the profile's `budget_sec` shrinks by the time spent in preparing and routing.
 - Rehydration: stop after `delivering`, restart → identical state from persist_state.
-- Model-call accounting for §9's example turn: 1 classifier + 1 decision + 1 inference + 2
-  classifier.
+- Model-call accounting for §9's example turn: 1 decision model + 1 decision + 1 inference + 2
+  decision model.
 
 ## 7. Phase split
 

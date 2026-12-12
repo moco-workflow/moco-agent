@@ -1,0 +1,71 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# EVALS.PERSONAL-ASSISTANT — the seed of the personal assistant's eval store (§6.17.6)
+# ================================================================================
+# eval-run seeds an EMPTY store from `agent-<id>/evals.<id>` once: answer / decline / chat
+# cases plus the solve-ladder cases (kinds tool and build, plan-20 G6). `cases|literal`:
+# nothing here is evaluated.
+# ================================================================================
+header:
+  schema_version: 2.0.0
+  workflow_name: evals.personal-assistant
+context:
+  cases|literal:
+  - id: what-is-a-wfspec
+    kind: answer
+    q: What is a moco workflow spec, in short?
+    keywords:
+    - workflow
+    - yaml
+  - id: retries
+    kind: answer
+    q: How do I make a moco activity retry with backoff?
+    keywords:
+    - retry_policy
+  - id: quantum
+    kind: decline
+    q: Which moco release introduced the quantum scheduler?
+    why: invented feature
+  - id: hello
+    kind: chat
+    q: Hello, what can you do for me?
+  - id: thanks
+    kind: chat
+    q: Thanks, that's all for now!
+  # ── the solve ladder (plan-20 G6): what the turn DID ─────────────────────
+  # Eval sessions never auto-approve, so a rung that reaches an approve tool stops at
+  # needs_approval with the tool named in the pending action.
+  - id: rung1-fetch
+    kind: tool
+    q: Fetch https://example.com and tell me its page title.
+    route: react
+    statuses: [needs_approval]
+    # Either the raw activity or a fetch tool the agent built earlier (reuse is the better rung 1).
+    keywords: [http.request, fetch-title]
+  - id: rung1-catalog-check
+    kind: tool
+    q: Which moco activity can read an object from an S3 bucket?
+    route: react
+    statuses: [ok]
+    keywords: [s3]
+  - id: rung2-compose
+    kind: tool
+    q: Compose a small workflow that fetches https://example.com and returns the length of the page, then run it once as a draft. Don't publish it.
+    route: react
+    statuses: [needs_approval]
+    keywords: [evolve_run_draft]
+  - id: rung4-missing
+    kind: tool
+    q: Send an SMS to my team from a workflow. We have no SMS gateway HTTP API, so check the platform and say what is missing.
+    route: react
+    statuses: [ok, needs_approval]
+    keywords: [sms]
+  - id: rung3-build
+    kind: build
+    q: /build a workflow that polls an HTTP endpoint every 5 minutes and records whether it is up
+output:
+  cases: '{{ cases }}'
+main:
+  task_name: emit-cases
+  set:
+  - count: '{{ len(cases) }}'

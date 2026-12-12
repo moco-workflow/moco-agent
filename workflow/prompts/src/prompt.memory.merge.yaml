@@ -7,7 +7,7 @@
 #   ────────────────────── ───────────────────────────────────────────
 #   kind, notes, max_tags  {kind: chat, messages, response_format: json_object, schema}
 #
-# Decision role. memory-promote calls it for a group of user-scope notes that at least
+# Utility role. memory-promote calls it for a group of user-scope notes that at least
 # three users hold and System One judged to say the same thing. Reply:
 #   {"title", "text", "tags": [..]}
 # The result becomes a PROPOSAL that an admin approves before it reaches every user of

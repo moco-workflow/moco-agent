@@ -6,8 +6,8 @@ import type { CatalogProvider, GetConfigResult } from '@/types/admin';
 
 /**
  * The agent tier's model roles, for the agent's admins. Same editor as the user
- * tier (ModelRoleEditor); here it may also set decision to null and the
- * classifier's enabled / timeout.
+ * tier (ModelRoleEditor); here it may also set utility to null and the
+ * decision model's enabled / timeout.
  */
 export function AgentModels({
   data,

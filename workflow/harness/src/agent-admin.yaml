@@ -31,6 +31,7 @@
 #   jobs       list_jobs, get_job, cancel_job, answer_job                (phase 3)
 #   evolution  quality_report, list_eval_cases, set_eval_case, list_eval_runs,
 #              run_eval, list_shared_feedback, feedback_to_case          (phase 4a)
+#              list_requests, set_request_status                         (plan-20 G4)
 #   knowledge  list_sources, get_source, register_source, reindex_source,
 #              delete_source, move_source (later), check_sitemap,
 #              refresh_source, set_source_refresh                       (phase 3)
@@ -114,10 +115,13 @@ context:
     quality_report: evolution
     list_eval_cases: evolution
     set_eval_case: evolution
+    save_eval_case: evolution
     list_eval_runs: evolution
     run_eval: evolution
     list_shared_feedback: evolution
     feedback_to_case: evolution
+    list_requests: evolution
+    set_request_status: evolution
     list_jobs: jobs
     get_job: jobs
     cancel_job: jobs
@@ -196,6 +200,7 @@ input:
   days: 7
   id:
   case_ids: []
+  eval_case: {}
   # jobs (phase 3); build_id is the old UI's name for job_id
   job_id:
   build_id:
@@ -365,6 +370,10 @@ main:
           key: "{{ key }}"
           kind: "{{ kind }}"
           keywords: "{{ keywords or [] }}"
+          slug: "{{ slug }}"
+          status: "{{ status }}"
+          note: "{{ reason }}"
+          case_spec: "{{ eval_case or {} }}"
       output:
         set:
           - res: "{{ _ or {} }}"

@@ -17,7 +17,7 @@
 # Oldest first, at most max_providers per run.
 #
 # AUTHORITY: `tool-provider sync` needs an admin of an agent (access write). Each
-# deployed agent's config is resolved (sequentially, F52); a shared provider syncs
+# deployed agent's config is resolved (in parallel); a shared provider syncs
 # through the first agent by id, an agent-scope provider through its own agent. The
 # schedule's creator, the deploying admin, is admin of both (admin_user_ids or as a
 # namespace admin, F48).
@@ -71,9 +71,7 @@ main:
       loop:
         in: "{{ agent_ids }}"
         foreach: sync_aid
-        # Sequential (F52): parallel iterations whose inline child starts the same
-        # sync grandchild (agent-registry's package-catalog) collide on its workflow id.
-        execute_mode: sequential
+        execute_mode: parallel
         do:
           task_name: resolve-agent-config
           workflow:

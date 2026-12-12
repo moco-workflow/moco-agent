@@ -16,10 +16,10 @@ test_cases:
       assert:
         - "{{ data['sessions'] == 3 and data['totals']['turns'] == 6 and data['totals']['tokens_in'] == 320 and data['totals']['tool_calls'] == 2 }}"
         - "{{ data['by_route'] == {'chat': {'sessions': 1, 'turns': 1}, 'rag': {'sessions': 2, 'turns': 5}} and data['tools'][0]['name'] == 'k8s_list_pods' }}"
-        - "{{ data['decided_by'] == {} and data['classifier_degraded'] == False }}"
+        - "{{ data['decided_by'] == {} and data['decision_degraded'] == False }}"
 
-  # F72: who routed each turn, and the degraded-classifier flag.
-  - id: deciders-are-counted-and-a-failing-classifier-is-flagged
+  # F72: who routed each turn, and the degraded-decision-model flag.
+  - id: deciders-are-counted-and-a-failing-decision-model-is-flagged
     input: {op: usage_report, agent_id: moco}
     mocks:
       - step_name: list-sessions
@@ -28,9 +28,9 @@ test_cases:
     expect:
       assert:
         - "{{ data['decided_by'] == {'default': 3, 'fast_path': 2, 'system_one': 1} }}"
-        - "{{ data['classifier_degraded'] == True }}"
+        - "{{ data['decision_degraded'] == True }}"
 
-  - id: a-healthy-classifier-is-not-flagged
+  - id: a-healthy-decision-model-is-not-flagged
     input: {op: usage_report, agent_id: moco}
     mocks:
       - step_name: list-sessions
@@ -38,4 +38,4 @@ test_cases:
       - {step_name: read-tool-stats, _: {ok: true, data: {stats: []}}}
     expect:
       assert:
-        - "{{ data['classifier_degraded'] == False }}"
+        - "{{ data['decision_degraded'] == False }}"

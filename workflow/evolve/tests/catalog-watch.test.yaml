@@ -1,0 +1,29 @@
+test_type: integration-test
+
+# catalog-watch (design §6.17.6, plan-20 G4): one catalog read, every resolvable agent
+# reconciled with its config; an unreadable catalog stops before any agent.
+
+wfspec:
+  name: catalog-watch
+
+test_cases:
+  - id: every-agent-is-reconciled-against-the-catalog
+    input: {}
+    mocks:
+      - {step_name: read-catalog, _: {hash: c1, activities: [{type: http.request}, {type: slack.post_message}]}}
+      - {step_name: list-agents, _: {ok: true, data: {agents: [{agent_id: pa}, {agent_id: ops}]}}}
+      - {step_name: resolve-agent-config, _: {ok: true, data: {config: {access: {}}}}}
+      - {step_name: reconcile-agent, _: "{{ {'ok': True, 'data': {'delivered': ['slack-post-message'] if watch_target == 'pa' else []}} if activity_types == ['http.request', 'slack.post_message'] else 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == True and data['catalog_hash'] == 'c1' and data['activity_count'] == 2 }}"
+        - "{{ data['agents'] == [{'agent_id': 'ops', 'ok': True, 'delivered': [], 'error': None}, {'agent_id': 'pa', 'ok': True, 'delivered': ['slack-post-message'], 'error': None}] }}"
+
+  - id: an-unreadable-catalog-touches-no-agent
+    input: {}
+    mocks:
+      - {step_name: read-catalog, _: "{{ 1 / 0 }}"}
+      - {step_name: list-agents, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'catalog_unreadable' }}"

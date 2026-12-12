@@ -10,7 +10,7 @@
 #
 # Started daily by its schedule (agent-harness.memory_promote, installed by
 # agent-schedules), or by an admin. Lists the deployed agents (agent-registry), resolves
-# each config sequentially (F52), and runs `memory-promote run` for every agent with
+# each config (in parallel), and runs `memory-promote run` for every agent with
 # memory.long_term.enabled and .promotion (the opt-in pool), with that agent's config
 # -- the schedule's creator, the deploying admin, is the admin memory-promote requires. Agents with long-term memory
 # or promotion off are `skipped`. One agent failing is reported, not raised.
@@ -61,9 +61,7 @@ main:
       loop:
         in: "{{ agent_ids }}"
         foreach: promote_aid
-        # Sequential (F52): parallel iterations whose inline child starts the same
-        # sync grandchild (agent-registry's package-catalog) collide on its workflow id.
-        execute_mode: sequential
+        execute_mode: parallel
         do:
           task_name: resolve-agent-config
           workflow:

@@ -4,7 +4,7 @@
 # ================================================================================
 #
 # Decides: the tool/source/memory pre-filter sizes (§6.9.8, §6.4.5), whether
-# qset.route must be split (open question 1), and classifier.timeout_sec (§6.2.3).
+# qset.route must be split (open question 1), and decision.timeout_sec (§6.2.3).
 #
 # For each question count in `counts`, `repeats` calls with that many `noul`
 # questions (each with instructions -- Laya requires them) over one fixed state.

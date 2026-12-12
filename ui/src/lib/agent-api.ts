@@ -1,4 +1,4 @@
-import { CHAT_EXECUTE_OPTIONS, executeWorkflow, type ExecuteOptions } from './api-client';
+import { ADMIN_EXECUTE_OPTIONS, CHAT_EXECUTE_OPTIONS, executeWorkflow, type ExecuteOptions } from './api-client';
 import { config } from './config';
 import type { AgentCliResult } from '@/types/chat';
 import type {
@@ -38,6 +38,8 @@ import type {
   SessionSummary,
   SourceScope,
   QualityReport,
+  CapabilityRequest,
+  RequestStatus,
   EvalRun,
   SharedFeedbackCase,
 } from '@/types/admin';
@@ -93,7 +95,7 @@ async function admin<T>(
     ADMIN_WFSPEC,
     { op, agent_id: agentId, ...input },
     token,
-    { timeoutMs: ADMIN_TIMEOUT_MS, ...options }
+    { ...ADMIN_EXECUTE_OPTIONS, timeoutMs: ADMIN_TIMEOUT_MS, ...options }
   );
   if (!isEnvelope(result)) {
     throw new Error(`Unexpected response from ${ADMIN_WFSPEC} (${op})`);
@@ -692,6 +694,29 @@ export function feedbackToCase(
   token: string | null | undefined
 ): Promise<unknown> {
   return admin('feedback_to_case', agentId, request, token);
+}
+
+// ── Capability requests (design §6.17.6, plan-20 G4) ───────────────────────
+
+/** Requests for missing capabilities: an admin sees all, a user the ones they filed or voted for. */
+export function listRequests(
+  agentId: string,
+  status: RequestStatus | null,
+  token: string | null | undefined,
+  signal?: AbortSignal
+): Promise<{ requests: CapabilityRequest[] }> {
+  return admin('list_requests', agentId, status ? { status } : {}, token, { signal });
+}
+
+/** Move a request along its state machine (admins); `note` is shown to the requesters. */
+export function setRequestStatus(
+  agentId: string,
+  slug: string,
+  to: RequestStatus,
+  note: string | undefined,
+  token: string | null | undefined
+): Promise<{ request: CapabilityRequest }> {
+  return admin('set_request_status', agentId, { slug, to, ...(note && { reason: note }) }, token);
 }
 
 export function usageReport(

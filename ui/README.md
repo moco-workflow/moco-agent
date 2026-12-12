@@ -45,7 +45,7 @@ harness enforces the same rules regardless.
 | Chat (2) | approval buttons send `agent-cli` an `action` (approve / approve_session / reject); 👍/👎 → `submit_feedback` |
 | Memory | `list_memory`, `edit_memory`, `forget_memory`, `resolve_memory` (the caller's own); Proposals tab (admin): `list_proposals`, `approve_proposal`, `reject_proposal`, `run_promotion` |
 | Tools | `list_tools`, `list_tool_prefs`, `set_tool_pref`, `clear_tool_pref`; Agent toolsets (admin): `save_config`, `reset_config` (section `toolsets`, scope `agent`); Providers tab (admin): `list_providers`, `preview_provider`, `register_provider`, `sync_provider`, `accept_provider_drift`, `reject_provider_drift`, `disable_provider`, `enable_provider`, `delete_provider` |
-| Activity | `list_jobs`, `cancel_job`, `answer_job` (the caller's jobs); `usage_report` |
+| Activity | `list_jobs`, `cancel_job`, `answer_job` (the caller's jobs); `usage_report`; Requests: `list_requests`, `set_request_status` (admins move a request; plan-20 G4) |
 | Settings | `get_config`, `save_config`, `reset_config`, `list_models` |
 | Header | `list_agents` |
 
@@ -65,7 +65,7 @@ knowledge-refresh job; private sources are refreshed by hand).
 `npm run dev` after changing files there.
 
 Settings edits only what agent-config lets a user set (`user_settable`). Each model role
-(inference, decision, classifier, embedding) uses one editor at both tiers
+(inference, decision, decision model, embedding) uses one editor at both tiers
 (`components/settings/model-role-editor.tsx`): a catalog provider or Custom, every field
 editable, Save / reset per role. Admins of the agent also get the agent tier's model roles
 and a JSON patch for the other sections.

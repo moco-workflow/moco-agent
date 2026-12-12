@@ -2,8 +2,9 @@
 
 An agent harness built entirely from moco wfspecs. It provides what every conversational agent
 needs: config, models, prompts, memory, knowledge, context, routing, the agent loop, tools,
-human-in-the-loop approval, background jobs and guardrails. An **agent** is a declarative
-definition (`agent.<agent_id>`) plus a few extensions on top of the harness.
+human-in-the-loop approval, background jobs and guardrails, plus evaluation and
+self-evolution (phase 4). An **agent** is a declarative definition (`agent.<agent_id>`) plus a
+few extensions on top of the harness.
 
 Reference agents:
 
@@ -11,18 +12,25 @@ Reference agents:
 | --- | --- | --- |
 | `moco-assistant` | `agents/moco-assistant` | The full harness: chat, RAG over the moco docs, tools, memory, claude, builder jobs, hooks |
 | `ops-assistant` | `agents/ops-assistant` | A minimal second agent with no logic wfspecs: chat + react over read-only Kubernetes tools |
+| `personal-assistant` | `agents/personal-assistant` | The generic agent: takes any request and climbs the solve ladder (answer, use a tool, compose and run a one-off workflow, build and publish a workflow tool, file a capability request), over the `moco-platform`, `moco-solve` and `moco-evolve` toolsets; admins may allow yolo mode. See [docs/plan/plan-20-generic-agent.md](docs/plan/plan-20-generic-agent.md) |
 | `skeleton` | `agents/skeleton` | The phase-0 walking skeleton |
+
+Both builder profiles (moco-assistant's and personal-assistant's) run the shared builder
+`moco-evolve/evolve.build` as a background job.
 
 ## Layout
 
 ```
 moco-agent/
-├── workflow/<module>/   # the harness: one agent-harness* package per module
+├── workflow/<module>/   # the harness: one agent-harness* package per module (12, incl. evolve)
 ├── agents/<id>/         # agent packages (agent-<id>), deployed beside the harness
+├── toolkits/moco-evolve/ # package moco-evolve: validate, compose, run_draft, test, publish,
+│                        #   release, request and the shared builder (evolve.build)
 ├── ui/                  # harness UI (React/Vite): chat and admin for any agent
 ├── eval/                # answer set, demo workflow tools, phase-0 measurements
 ├── scripts/             # dev-stage.sh, check-packages.py, answer-eval.sh, ...
-└── docs/                # design.md (source of truth), plan-00 (status, findings), plans 01-18
+└── docs/                # concept guides (agent-overview, agent-tools, agent-permission);
+                         #   plan/: design.md (source of truth), plan-00 (status, findings), plans 01-20
 ```
 
 ## Local development runtime: moco-dev-server
@@ -44,14 +52,14 @@ The harness needs two model backends, set in `moco-dev-server/.env` (see its REA
 
 - **A chat model** for `openai.*` and `llama_index.*`: any OpenAI-compatible endpoint
   (`MOCO_LLM_DEFAULT_*`). Hosted, or Ollama via `docker compose --profile ollama`.
-- **TypeSafe System One** for every classifier decision (routing, screening, memory). Use the
+- **TypeSafe System One** as the decision model (routing, screening, memory). Use the
   self-hosted [moco-systemone](../moco-systemone) on your machine:
   `TYPESAFE_DEFAULT_BASE_URL=http://host.docker.internal:8002`. Don't point it at the hosted
   TypeSafe model. When every decision degrades, check that moco-systemone is up first.
 
 moco-dev-server runs only the base worker. The `claude` and `builder` profiles need the agent
-worker (`claude_agent.*`, [claude-agent-worker](../claude-agent-worker)), so on moco-dev-server
-they stay unavailable. Everything else runs.
+worker (`claude_agent.*`, [claude-agent-worker](../claude-agent-worker)) and a stored Claude key
+(`MY_CLAUDE_APIKEY`), so on moco-dev-server they stay unavailable. Everything else runs.
 
 ### Sign in as a real user
 
@@ -74,7 +82,7 @@ checklist (also at the top of Settings), from `agent-admin get_readiness`:
   The reference agents use the worker's default model (`MOCO_LLM_DEFAULT_*`) with the key
   `MY_LLM_TOKEN`. A name without `global/` is each user's own secret; "Set key" stores it in
   place. An admin can point the agent at one shared `global/<NAME>` instead.
-- **Classifier** (`models.classifier`): off until an endpoint is stated. Set its `base_url`
+- **Decision model** (`models.decision`): off until an endpoint is stated. Set its `base_url`
   to your moco-systemone, or tick "Use the worker's TYPESAFE_DEFAULT_BASE_URL" in
   Settings → Agent defaults. Without it, routing and checks use simpler fallbacks, and the
   hosted TypeSafe API is never called.
@@ -89,13 +97,25 @@ model isn't set up, the agent answers with what to fix and offers "Ask again".
 ```bash
 scripts/dev-stage.sh                       # publish + deploy the harness and every agent
 scripts/dev-stage.sh harness               # only the harness packages
-scripts/dev-stage.sh moco-assistant        # one agent package
+scripts/dev-stage.sh harness tools session # only these harness packages
+scripts/dev-stage.sh moco-assistant        # one agent package (also personal-assistant, ...)
 scripts/dev-stage.sh seed moco-assistant   # install an agent's tool manifests and seed memory
 MOCO_AGENT=moco-assistant scripts/dev-stage.sh chat "how do retries work?"
 ```
 
 `dev-stage.sh` deploys to stage `dev` (`MOCO_STAGE`) and targets the user `MOCO_USER_ID`
 (default `$USER`). On moco-dev-server, set that variable to your signed-in id (your email).
+`MOCO_ANSWER_TIMEOUT` (30..280 s) sets how long `chat` waits for the answer.
+
+The personal assistant needs the `moco-evolve` toolkit, which the default run does not publish:
+
+```bash
+scripts/dev-stage.sh moco-evolve                           # publish the toolkit
+scripts/dev-stage.sh evolve-provider personal-assistant    # import its tools into the agent's moco-evolve toolset (admin)
+MOCO_AGENT=personal-assistant scripts/dev-stage.sh chat "what can you do?"
+```
+
+`scripts/dev-stage.sh demo-tools` publishes the demo workflow tools (`header.metadata.tool`).
 
 A package version can be published only once: bump `wfspec_package_version` in the changed
 package's `moco.json` first. After adding a wfspec or a cross-package ref, run
@@ -123,6 +143,8 @@ moco-dev-server also serves the built UI at http://localhost:8080/apps/moco-agen
 ## Further reading
 
 - [CLAUDE.md](CLAUDE.md): status, invariants, and wfspec and testing rules
-- [docs/design.md](docs/design.md): the design, source of truth for behaviour and contracts
-- [docs/plan-00-overview.md](docs/plan-00-overview.md): build order, status, and findings F1-F69
+- [docs/agent-overview.md](docs/agent-overview.md): how moco-agent works, in plain terms
+- [docs/plan/design.md](docs/plan/design.md): the design, source of truth for behaviour and contracts
+- [docs/plan/plan-00-overview.md](docs/plan/plan-00-overview.md): build order, status, and findings F1-F84
+- [docs/plan/plan-19-self-evolution.md](docs/plan/plan-19-self-evolution.md), [docs/plan/plan-20-generic-agent.md](docs/plan/plan-20-generic-agent.md): phase 4 (eval, the moco-evolve toolkit) and the personal assistant
 - [docs/agent-tools.md](docs/agent-tools.md), [docs/agent-permission.md](docs/agent-permission.md): reader's guides

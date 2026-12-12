@@ -7,7 +7,7 @@ extensions on top of it. The first agent, `moco-assistant`, replaces
 `moco-examples-internal/moco-agent` (5.8.0) and is how the harness is validated.
 
 **Status (harness 0.15.0, 2026-11-09): phases 0-3 implemented; UI steps 1-3 done; the harness is split into one package per module and sessions stop on idle (F66); moco activities and deployed workflows are tools (F67, F68), and admins pick an agent's toolsets in the UI; first-run setup is guided (F70); no harness workflow touches another user's state (F50 closed, 0.15.0).** The authoritative status block
-is at the top of `docs/plan-00-overview.md`; per phase:
+is at the top of `docs/plan/plan-00-overview.md`; per phase:
 
 - **Phase 0** (0.2.1, 2026-10-05): walking skeleton (`agent-cli → agent-session → agent-loop →
   llm-invoke`), M1–M6 measured and folded into the design (plan-00a §9).
@@ -19,7 +19,7 @@ is at the top of `docs/plan-00-overview.md`; per phase:
 - **Phase 2** (0.5.0, 2026-10-12): tools manager and tool loop, HITL, memory (store, curator,
   recall, `memory` profile), hooks, guard checks, cost limits, feedback, handoff, `kind: wfspec`
   profiles (claude), wfspec sources, custom context providers and routers, janitor + stats
-  rollup, admin areas, conformance kit. Open: classifier evaluation, memory caps/decay,
+  rollup, admin areas, conformance kit. Open: decision model evaluation, memory caps/decay,
   turn-page archive, agent-cli overrides.
 - **Phase 3** (0.6.2 → 0.9.7, 2026-10-14 → 16): job manager (`job-store`, `job-manager`,
   `job-entity`, `job-signal`) wired into the session, async tools, moco-assistant's
@@ -40,7 +40,7 @@ is at the top of `docs/plan-00-overview.md`; per phase:
   deferred (no consumer). **0.9.4–0.9.7 + UI step 1**: progress relayed per turn through
   agent-cli and shown in the chat; knowledge refresh controls; a Memory page; delete-triggered
   retire skips curation (F62). UI steps 2-3: chat approvals and 👍/👎, memory proposals,
-  Tools (preferences, MCP providers) and Activity (jobs, usage) pages. Next: F63 (classifier
+  Tools (preferences, MCP providers) and Activity (jobs, usage) pages. Next: F63 (decision model
   tuning). **0.10.0**: the harness split into 11 `agent-harness*` packages (F66
   phase 1). **0.11.0**: the session entity stops 10 min after going idle (row stays `active`,
   the janitor retires it), replacing upgrade-on-idle (F66 phase 2). **0.12.0** (session,
@@ -54,7 +54,7 @@ is at the top of `docs/plan-00-overview.md`; per phase:
   before it, tool.before/tool.after hooks never ran from the agent loop. Open: guard custom
   checks use the same bare-name call from the loop; the UI job actions are not browser-verified.
   **0.14.0** (F70): `model-readiness` / `get_readiness`, a setup answer (and `setup` reply
-  field) for a turn that failed because a model is not set up, the classifier off unless
+  field) for a turn that failed because a model is not set up, the decision model off unless
   stated, and a UI setup checklist that stores a missing key in place.
 - **0.15.0** (F50 closed): moco-core rejects `:` in a state namespace, so the admin
   `owner_user_id` store override is gone. Per-user hygiene runs as the user (`session-housekeep`
@@ -62,7 +62,7 @@ is at the top of `docs/plan-00-overview.md`; per phase:
   cross-user aggregates read global rows keyed by user, control data only (usage, tool audit,
   the opt-in `memory.long_term.promotion` pool). The janitor is only the cost rollup.
 - **Phase 4a built (harness 0.16.1, `agent-harness-evolve` 0.1.1, 2026-11-30)**: quality counters in the
-  `usage_day` row, `decided_by` / `classifier_degraded` (F72), feedback counters and the opt-in feedback
+  `usage_day` row, `decided_by` / `decision_degraded` (F72), feedback counters and the opt-in feedback
   pool, `agent-cli eval_run`, `eval-store` / `eval-run` / `eval-run-all` (nightly schedule installed
   paused), `qset.eval.judge`, `admin.evolution`, UI 👎 form and Activity → Health. Next: 4b (the
   `moco-evolve` toolkit, since built), F78 (protect the evolve namespaces), F79.
@@ -74,15 +74,29 @@ is at the top of `docs/plan-00-overview.md`; per phase:
   authorization), so 4b is unblocked: `toolkits/moco-evolve/` (validate, read_package, test, publish,
   release). Verified live on the dev stage: routing to `react`, search, the outside-tier note, shared
   workflows. Next: `evolve.build` (F75), register.
-- **Phase 4 designed (2026-11-29): self-evolution** (design §6.17, `docs/plan-19-self-evolution.md`,
+- **Phase 4 designed (2026-11-29): self-evolution** (design §6.17, `docs/plan/plan-19-self-evolution.md`,
   platform side `moco-core/docs/self-evolving-runtime.md`). Build/test/publish/release are moco
   workflows (`sys.run_test`, `sys.deploy.package.*`) exposed as the `moco-evolve` toolset an admin
   enables per agent, each tool `auto` or `approve`, run as the caller. New package
   `agent-harness-evolve`; the evolver agent; harness self-improvement behind gates and a protected
   core. Findings F71–F77; platform P-1–P-3 (F74, F76) are done.
-- **Open platform / ops findings**: F52, plan-00 §6 (F50 closed, F51 obsolete). F47 (one dev worker's concurrency) and F46
-  (local classifier latency) are Low: dev-machine limits, solved by more worker instances or a
-  faster classifier backend.
+- **Personal assistant (agent-personal-assistant 0.1.0, 2026-12-09, plan-20 G0)**: the generic agent
+  (design §6.17.7): any request on the solve ladder (answer → use → compose → build → request),
+  `moco-platform` + `moco-evolve`, yolo allowed. Verified live on the dev stage (chat, a catalog
+  check). **G1** (tools 0.19.0, moco-evolve 0.1.1, 0.2.0): `moco_assess` (toolset `moco-solve`),
+  the `ax-` prefix (F82), the workflow-tool side-effects floor; F75 narrowed (the builder validates
+  through its caller). **G2** (moco-evolve 0.3.1, foundation 0.21.1, 0.3.0): `evolve.compose`,
+  `evolve.run_draft`, save-as-tool, the shared builder `moco-evolve/evolve.build` (moved from
+  moco-assistant; yolo skips plan review); verified live up to the builder, which needs a stored
+  `MY_CLAUDE_APIKEY` (the dev stage uses `MY_LLM_TOKEN` through an agent-tier override).
+  `scripts/dev-stage.sh evolve-provider <agent>` imports the toolkit. **G4** (evolve 0.2.0):
+  `capability-request`, `evolve.request`, `catalog-watch` (daily). **G6** (evolve 0.2.1): eval kinds
+  `tool` / `build`, ladder cases; docs answers cite via `knowledge_search` pinned in `moco-solve`
+  (eval 10/10, 2026-12-10). UI: Activity → Requests. Next: G3 (F74) → G5 (autonomy).
+- **Open findings** (plan-00 §6): F63 (decision model tuning), F64,
+  F75 (narrowed), F78, F79. F47 (one dev worker's concurrency) and F46
+  (local decision model latency) are Low: dev-machine limits, solved by more worker instances or a
+  faster decision model backend.
 
 `ui/` is the harness UI (React, a port of `moco-apps/moco-agent-ui`; plan-16 step 9). Browser-test
 it headless with the local Chrome for Testing (see the root CLAUDE.md, "Browser testing"); never
@@ -90,12 +104,16 @@ download a browser. Vite does not watch `/mnt/c`, so restart `npm run dev` after
 
 ## Document map
 
+`docs/` holds high-level, abstract descriptions of moco-agent's concepts; `docs/plan/` holds the
+implementation plans and ledgers (design, build order, findings, per-module plans).
+
 | File | What it is | Authority |
 | --- | --- | --- |
-| `docs/design.md` | The design (draft v4.3): Part I harness, Part II reference agent, Part III delivery. The "Changes from …" sections at the top summarise v4.3 (measurements), v4.2 (DSL v2) and v4.1 (phase 0) | **Source of truth** for behaviour and contracts |
-| `docs/plan-00-overview.md` | Build order, phase cross-walk, shared conventions, **review findings F1–F80** (with status; F35–F41 from phase 0, F42–F43 from the DSL v2 migration, F44–F47 from plans 05, 09, 14 and 18, F48 namespace admins, F49–F53 from phase 2, F54–F65 from phase 3, F66–F70 since, F71–F77 from the phase-4 design, F78–F79 from phase 4a, F80 the platform toolset), simplifications S1–S14 | Source of truth for build order and open findings |
-| `docs/plan-00a-walking-skeleton.md` | Phase 0: walking skeleton + measurements | Where work starts |
-| `docs/plan-01` … `docs/plan-19` | One implementation plan per top-level module, numbered in build (dependency) order. `plan-15` is only a pointer (telemetry was folded into `plan-14`); `plan-19` is phase 4, self-evolution | Per-module roadmap |
+| `docs/agent-overview.md` | How moco-agent works, in plain terms: the ideas it is built on and how a conversation flows through it | Summary only: design.md wins |
+| `docs/plan/design.md` | The design (draft v4.3): Part I harness, Part II reference agent, Part III delivery. The "Changes from …" sections at the top summarise v4.3 (measurements), v4.2 (DSL v2) and v4.1 (phase 0) | **Source of truth** for behaviour and contracts |
+| `docs/plan/plan-00-overview.md` | Build order, phase cross-walk, shared conventions, **review findings F1–F80** (with status; F35–F41 from phase 0, F42–F43 from the DSL v2 migration, F44–F47 from plans 05, 09, 14 and 18, F48 namespace admins, F49–F53 from phase 2, F54–F65 from phase 3, F66–F70 since, F71–F77 from the phase-4 design, F78–F79 from phase 4a, F80 the platform toolset), simplifications S1–S14 | Source of truth for build order and open findings |
+| `docs/plan/plan-00a-walking-skeleton.md` | Phase 0: walking skeleton + measurements | Where work starts |
+| `docs/plan/plan-01` … `docs/plan/plan-20` | One implementation plan per top-level module, numbered in build (dependency) order. `plan-15` is only a pointer (telemetry was folded into `plan-14`); `plan-19` is phase 4, self-evolution; `plan-20` the personal assistant (generic agent, design §6.17.7) | Per-module roadmap |
 | `docs/agent-permission.md` | Reader's guide to roles and permissions (denied / guest / user / admin, namespace admins), summarising design §6.13 | Summary only: design.md wins |
 | `docs/agent-tools.md` | Reader's guide to tools: what ships, how a turn uses them, how to enable and control them, summarising design §6.9 | Summary only: design.md wins |
 | `docs/proposal-namespace-admin.md` | The proposal behind F48 (namespace admins as agent admins) | Historical: the decision is in design §6.13 |
@@ -118,7 +136,8 @@ a reason that wasn't known then, usually a phase-0 measurement.
 
 ```
 moco-agent/
-├── docs/                      # design.md, plan-00, plan-00a, plan-01 … plan-19
+├── docs/                      # concept guides: agent-overview, agent-tools, agent-permission
+│   └── plan/                  # design.md, plan-00, plan-00a, plan-01 … plan-20
 ├── workflow/<pkg>/            # the harness: one package per module (plan-00 §4)
 │   ├── moco.json              # harness → agent-harness, tools → agent-harness-tools, ...
 │   ├── src/*.yaml             # flat within the package; main: <package>.yaml
@@ -127,6 +146,7 @@ moco-agent/
 ├── agents/skeleton/           # package: agent-skeleton (phase 0)
 ├── agents/moco-assistant/     # package: agent-moco-assistant (plan-18)
 ├── agents/ops-assistant/      # package: agent-ops-assistant (plan-18)
+├── agents/personal-assistant/ # package: agent-personal-assistant (plan-20: the generic agent)
 ├── eval/measure/              # package: agent-harness-measure (M1–M6 drivers, dev stage only)
 ├── toolkits/moco-evolve/      # package: moco-evolve (phase 4b tool workflows; not agent-harness*)
 ├── ui/                        # harness UI: React/Vite, `npm run dev` on :3004 (see ui/README.md)
@@ -195,8 +215,8 @@ raise it, don't just code it.
 - **`schema_version`** on every persisted row; readers accept the current and previous version.
 - **Model access**: only `llm-invoke` calls `openai.chat.completions`; only `decide` calls
   `typesafe.system_one`. System One is the **self-hosted moco-systemone** (worker default
-  `TYPESAFE_DEFAULT_BASE_URL=http://localhost:8002`, `qwen3:0.6b`). The classifier is OFF
-  unless stated (F70): `models.classifier.base_url`, or `worker_default: true` at the agent tier
+  `TYPESAFE_DEFAULT_BASE_URL=http://localhost:8002`, `qwen3:0.6b`). The decision model is OFF
+  unless stated (F70): `models.decision.base_url`, or `worker_default: true` at the agent tier
   (the dev stage's agents have it). Never point it at the hosted TypeSafe model. It runs on CPU and is
   slow; when every decision degrades, check that the moco-systemone container is up (F60).
   Every label / probability / score decision goes to System One, not a chat model.
@@ -238,9 +258,12 @@ raise it, don't just code it.
   there is no harness scheduler entity. Schedules live in Temporal: a reset Temporal dev
   server loses them, so re-run `agent-schedules install` after one. `llama_index.embed` returns
   vectors for arbitrary text (stateless, ≤ 500 per call, premium); use it to retrieve, cluster and
-  pre-filter, never to decide (design §6.17.5). No compare-and-set on `builtin.state` (P15): where a background job
-  must not overwrite a newer writer, the owner checks a guard field before writing (see
-  `source-registry patch`'s `if_refreshing`). MCP tools can be listed with `mcp.list_tools`
+  pre-filter, never to decide (design §6.17.5). `builtin.state.set_state` has compare-and-set (P15, resolved):
+  `expected_version` from `get_state_with_ts`'s `version` (0 = create only); a mismatch is an
+  `{ok: false, code: conflict}` *output*, not an error. Use it, with a bounded re-read/re-plan
+  `loop` (`memory-store` `item-cas`, `agent-config` `write-tier`), wherever a row has two
+  writers. Entity-owned rows keep the one-live-writer rule, and `source-registry patch`'s
+  `if_refreshing` guard field still works. MCP tools can be listed with `mcp.list_tools`
   (P14), hashes included.
 - **One event at a time (P17).** A state machine reads the next event only after the whole
   transition chain has finished, and automatic chains refuse to revisit a state. The message
@@ -252,10 +275,10 @@ raise it, don't just code it.
 - **`sync` timeouts raise in the parent (P19)**, at the calling task. Give every budgeted `sync`
   call `on_error: {catch: true}` on that task (see `run-profile`): it catches the parent-side
   timeout too. No guard function is needed in DSL v2.
-- **P20.** The chat activity returns no usage and no `finish_reason` (usage is estimated), and
-  `tool_choice` must be a literal. Activity `retry_policy` fields (`timeout_sec`, `max_attempts`,
-  ...) DO take expressions -- the old "timeouts must be literals" was wrong (F37, verified
-  2026-10-16). Bound a call by the config / remaining budget directly.
+- **P20 (resolved 2026-12-08).** The chat activity returns the message plus `finish_reason` and
+  `usage` (`null` when the endpoint reports none; `llm-invoke` then estimates), and
+  `tool_choice`, like every enum field, takes an expression. Activity `retry_policy` fields (`timeout_sec`, `max_attempts`,
+  ...) take expressions: bound a call by the config / remaining budget directly.
 
 ## Writing wfspecs here
 
@@ -298,11 +321,9 @@ raise it, don't just code it.
   `hook_event`). A key inside data (a hook entry's `event:`) is fine.
 - `claude_agent.query`'s `result` is the agent's LAST message, which can be a reply to a
   background command's notice rather than the answer (F57). Ask for `include_transcript` and take
-  the last assistant text that has the marker you asked for (see `subagent.builder`).
+  the last assistant text that has the marker you asked for (see `moco-evolve/evolve.build`).
 - An activity's typed nested fields (e.g. claude_agent `capabilities.moco_tools`) cannot each be
   an expression; build the whole mapping in a `set` task and pass `field: "{{ var }}"`.
-- A `parallel` loop whose body is an inline child that starts a `sync` grandchild collides on
-  the grandchild's workflow id (F52): run it sequentially.
 - To evaluate a data template (a manifest's `{{ }}` strings) with a restricted scope, run
   `tool-render` inline: a value's second `|python` pass applies to strings only.
 - Port from the old agent where a plan's Reuse section says so. It was removed from the tree
@@ -313,6 +334,8 @@ raise it, don't just code it.
   job path, F56), name the target by expression and mock the wfspec that holds it.
 - A child accepts input keys it does not declare (they are readable, verified 2026-10-16), so a
   caller may pass an extra key to every child of a kind (tool-executor's `binding`).
+- No wfspec FILE may be named `*.test.yaml`: publish and the test runner take it for a suite
+  (F84: `evolve.test.yaml` was never published).
 - `import` (or any Python keyword) cannot be an input name: expressions cannot reference it
   (`tool-provider` takes `import_spec`). And never build wfspec text with Python f-strings: they
   halve `{{ }}` into `{ }`.
@@ -371,7 +394,7 @@ scripts/dev-stage.sh && scripts/dev-stage.sh chat "hello"    # deployed, by name
 - An **integration** suite sends every `*.yaml` in its package's `src/` with it. A child in
   another package resolves to the version **deployed on the stage**, not your local file:
   publish the changed packages before testing a caller against them, or mock the calling task.
-  `413 Request Entity Too Large` is nginx's body limit (F59; now 16m), not the suite.
+  `413 Request Entity Too Large` is nginx's body limit (16m), not the suite.
 - After `make gen-catalog && make gen-schema`, run `moco schema update`: the CLI validates
   against a schema cached in `~/.moco`, which otherwise does not know the new activities. The
   running workers and server also need a restart to load them.

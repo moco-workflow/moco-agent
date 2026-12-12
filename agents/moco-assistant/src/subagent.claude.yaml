@@ -131,7 +131,7 @@ main:
                if status == 'ok' else [] }}
         - _u: "{{ run.get('usage') or {} }}"
         - usage: >-
-            {{ {'llm_calls': int(run.get('num_turns') or 0), 'classifier_calls': 0, 'tool_calls': len(run.get('tool_calls') or []),
+            {{ {'llm_calls': int(run.get('num_turns') or 0), 'decision_calls': 0, 'tool_calls': len(run.get('tool_calls') or []),
                 'tokens_in': int(_u.get('input_tokens') or 0), 'tokens_out': int(_u.get('output_tokens') or 0),
                 'elapsed_ms': int(run.get('duration_ms') or 0)} }}
         - trace: >-

@@ -47,7 +47,7 @@ test_data:
       harness: ">=0.3 <1.0"
       persona_prompt: persona.moco
       profiles: [chat]
-      router: {default_profile: chat, classifier: false}
+      router: {default_profile: chat, decision: false}
       profile_overrides: {chat: {budget_sec: 30, loop: {max_steps: 1}}}
 
 test_cases:
@@ -197,6 +197,37 @@ test_cases:
         error_type: AbortError
         error_message: "agent-registry: agent.moco references wfspec(s) that are not deployed: hooks: hook.moco.link-check"
 
+  # A package-qualified extension outside the harness is checked against its own package
+  # (plan-20 G2: the builder profile names moco-evolve/evolve.build).
+  - id: a-qualified-extension-in-another-deployed-package-is-accepted
+    input: {mode: load, agent_id: moco}
+    mocks:
+      - {step_name: catalog-agent, _: *cat_agent}
+      - {step_name: catalog-harness, _: *cat_harness}
+      - {step_name: catalog-library, _: *cat_library}
+      - step_name: load-definition
+        _: {definition: {agent_id: moco, harness: ">=0.3", profiles: [chat], hooks: [{event: answer.ready, wfspec: toolkit-x/hook.shared}]}}
+      - {step_name: load-profile, _: *chat}
+      - {step_name: catalog-one-external, _: {package: toolkit-x, version: "0.1.0", wfspecs: [toolkit-x, hook.shared]}}
+    expect:
+      output:
+        - ok: true
+
+  - id: a-qualified-extension-missing-from-its-package-raises
+    input: {mode: load, agent_id: moco}
+    mocks:
+      - {step_name: catalog-agent, _: *cat_agent}
+      - {step_name: catalog-harness, _: *cat_harness}
+      - {step_name: catalog-library, _: *cat_library}
+      - step_name: load-definition
+        _: {definition: {agent_id: moco, harness: ">=0.3", profiles: [chat], hooks: [{event: answer.ready, wfspec: toolkit-x/hook.gone}]}}
+      - {step_name: load-profile, _: *chat}
+      - {step_name: catalog-one-external, _: {package: toolkit-x, version: "0.1.0", wfspecs: [toolkit-x, hook.shared]}}
+    expect:
+      error:
+        error_type: AbortError
+        error_message: "agent-registry: agent.moco references wfspec(s) that are not deployed: hooks: toolkit-x/hook.gone"
+
   - id: a-bad-agent-id-is-invalid-input
     input: {mode: load, agent_id: "../etc"}
     expect:
@@ -214,7 +245,7 @@ test_cases:
         agent_id: skeleton
         harness: ">=0.1 <2.0"
         persona_text: "You are concise."
-        router: {default_profile: chat, classifier: false}
+        router: {default_profile: chat, decision: false}
         profiles: [chat]
         limits: {turn_budget_sec: 110}
     expect:

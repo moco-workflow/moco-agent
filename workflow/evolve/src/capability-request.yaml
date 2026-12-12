@@ -1,0 +1,369 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# CAPABILITY-REQUEST — the only wfspec that knows how capability requests are stored
+# (design §6.17.6, §6.17.7 rung 4; plan-19 step 9, plan-20 G4)
+# ================================================================================
+#
+#   mode        in                                        data out
+#   ─────────── ───────────────────────────────────────── ─────────────────────────────────
+#   file        request {title, problem, activity_type?,  {request, created, voted}
+#               input_schema?, output_schema?,
+#               side_effects?, worker_type?, user_story?,
+#               evidence?}
+#   list        status?                                   {requests}  (admin: all; a user: the
+#                                                           ones they filed or voted for)
+#   get         slug                                      {request}   (same visibility)
+#   set_status  slug, to, note?                           {request}   (admin)
+#   reconcile   activity_types: [type]                    {delivered: [slug]}  (admin; catalog-watch)
+#   every mode  agent_id, config (the agent's resolved config: its access lists)
+#
+# WHAT IT IS: when the platform cannot do something (no activity, no credential type), the
+# agent files a plain-language request with a draft contract, so an operator can add the
+# activity (L3 is human-only, §6.17.3). The same need filed again is a VOTE on the same row
+# (slug = the proposed activity type, else the title), not a duplicate.
+#
+# Rows, GLOBAL namespace `agent.<agent_id>.requests` (schema_version on every row):
+#   request:<slug>  topic capability-request
+#     {schema_version, slug, title, problem, proposed_contract: {activity_type, input_schema,
+#      output_schema, side_effects, worker_type}, user_stories: [str], evidence: [str],
+#      requesters: [uid], votes, status, note, created_at, created_by, updated_at, updated_by,
+#      delivered_at?}
+#
+# ROW STATE MACHINE on status (`set_status`; an illegal move is invalid_state):
+#   open → triaged | accepted | declined | delivered
+#   triaged → accepted | declined | delivered
+#   accepted → delivered | declined
+#   declined → open
+#   delivered → (terminal)
+# `reconcile` moves open / triaged / accepted rows whose proposed activity_type is now in
+# the catalog to delivered (catalog-watch).
+#
+# TWO WRITERS: any user may file or vote, so the row has more than one writer and is
+# written under compare-and-set (P15): re-read, merge, write with expected_version, up to
+# cas_attempts times.
+#
+# PROTECTION: like eval-store's namespace, `agent.<id>.requests` is open to any workflow
+# until protected (F78). The role checks here are the harness's rule.
+# ================================================================================
+
+header:
+  schema_version: 2.0.0
+  workflow_name: capability-request
+
+context:
+  valid_modes: ["file", "list", "get", "set_status", "reconcile"]
+  admin_modes: ["set_status", "reconcile"]
+  statuses: ["open", "triaged", "accepted", "declined", "delivered"]
+  transitions:
+    open: ["triaged", "accepted", "declined", "delivered"]
+    triaged: ["accepted", "declined", "delivered"]
+    accepted: ["delivered", "declined"]
+    declined: ["open"]
+    delivered: []
+  pending_statuses: ["open", "triaged", "accepted"]
+  side_effect_values: ["none", "read", "write", "external"]
+  agent_id_pattern: "^[a-z][a-z0-9-]{1,31}$"
+  slug_pattern: "^[a-z0-9][a-z0-9-]{1,63}$"
+  activity_type_pattern: "^[a-z][a-z0-9_]*(\\.[a-z0-9_]+)+$"
+  title_chars: 120
+  problem_chars: 2000
+  note_chars: 500
+  max_items: 10
+  item_chars: 500
+  max_schema_chars: 4000
+  cas_attempts: 3
+  schema_version: 1
+  supported_schema_versions: [1]
+  ok: false
+  data:
+  error:
+  role:
+  proceed: false
+  keys: []
+  rows: []
+  current:
+  cur_version: 0
+  new_row:
+  conflict: false
+  filed_created: false
+  filed_voted: false
+  to_deliver: []
+  req: {}
+  atype: ""
+  req_title: ""
+
+input:
+  mode: list
+  agent_id:
+  config: {}
+  request: {}
+  status:
+  slug:
+  to:
+  note:
+  activity_types: []
+
+output:
+  ok: "{{ ok }}"
+  data: "{{ data }}"
+  error: "{{ error }}"
+
+main:
+  tasks:
+    - task_name: reject-unknown-mode
+      raise:
+        if: "{{ mode not in valid_modes }}"
+        type: error
+        error_type: AbortError
+        message: "capability-request: invalid mode '{{ mode }}'. Must be one of: {{ ', '.join(valid_modes) }}"
+
+    - task_name: check-input
+      set:
+        - aid: '{{ str(agent_id or "").strip() }}'
+        - namespace: "{{ 'agent.' + aid + '.requests' }}"
+        - uid: "{{ str(__user_info__.get('user_id')) }}"
+        - access_lists: "{{ (config or {}).get('access') or {} }}"
+        - req: "{{ request if isinstance(request, dict) else {} }}"
+        - atype: "{{ str(req.get('activity_type') or '').strip().lower() }}"
+        - req_title: "{{ ' '.join(str(req.get('title') or '').split())[:title_chars] }}"
+        # The slug: the proposed activity type when there is one (the same need, said
+        # differently, still lands on one row), else the title.
+        - want_slug: >-
+            {{ str(slug or '').strip() if mode in ['get', 'set_status'] else
+               re.sub(r'-+', '-', re.sub(r'[^a-z0-9]+', '-', (atype if re.match(activity_type_pattern, atype) else req_title.lower()))).strip('-')[:64]
+                 if mode == 'file' else '' }}
+        - _bad: >-
+            {{ 'agent_id must match ' + agent_id_pattern if not re.match(agent_id_pattern, aid) else
+               'request.title and request.problem are required'
+                 if mode == 'file' and not (req_title and str(req.get('problem') or '').strip()) else
+               'request.activity_type must look like family.action' if mode == 'file' and atype and not re.match(activity_type_pattern, atype) else
+               'request.side_effects must be one of ' + ', '.join(side_effect_values)
+                 if mode == 'file' and req.get('side_effects') and req.get('side_effects') not in side_effect_values else
+               'slug must match ' + slug_pattern if mode in ['file', 'get', 'set_status'] and not re.match(slug_pattern, want_slug) else
+               'status must be one of ' + ', '.join(statuses) if mode == 'list' and status and status not in statuses else
+               'activity_types must be a list' if mode == 'reconcile' and not isinstance(activity_types, list) else None }}
+        - proceed: "{{ _bad is None }}"
+        - error: "{{ None if _bad is None else {'code': 'invalid_input', 'message': _bad, 'retryable': False} }}"
+
+    - task_name: identify-caller
+      skip_if: "{{ not proceed }}"
+      workflow:
+        ref: agent-harness-foundation/access
+        mode: inline
+        input: {mode: identify, agent_id: "{{ aid }}", definition_access: "{{ access_lists }}"}
+      output:
+        set:
+          - role: "{{ ((_ or {}).get('data') or {}).get('role') }}"
+
+    - task_name: check-role
+      skip_if: "{{ not proceed }}"
+      set:
+        - _why: >-
+            {{ 'capability requests are for signed-in users' if role not in ['user', 'admin'] else
+               'only an agent admin may do ' + mode if mode in admin_modes and role != 'admin' else None }}
+        - proceed: "{{ _why is None }}"
+        - error: "{{ None if _why is None else {'code': 'forbidden', 'message': _why, 'retryable': False} }}"
+
+    # ══════════════════════════════════════════════════════════════════════
+    # LIST / GET / RECONCILE read every row (an agent has tens of requests)
+    # ══════════════════════════════════════════════════════════════════════
+    - task_name: list-keys
+      skip_if: "{{ not proceed or mode not in ['list', 'reconcile'] }}"
+      activity:
+        type: builtin.state.list_states
+        input: {in_global_ns: true, namespace: "{{ namespace }}", key_pattern: "request:*"}
+      output:
+        set:
+          - keys: "{{ [r.get('key') for r in (_ or []) if isinstance(r, dict) and r.get('key')] }}"
+
+    - task_name: read-rows
+      skip_if: "{{ not proceed or mode not in ['list', 'reconcile'] or not keys }}"
+      loop:
+        in: "{{ keys }}"
+        foreach: req_key
+        do:
+          task_name: read-row
+          activity:
+            type: builtin.state.get_state
+            input: {in_global_ns: true, namespace: "{{ namespace }}", key: "{{ req_key }}"}
+      output:
+        set:
+          - rows: "{{ [v for v in (_ or []) if isinstance(v, dict) and v.get('schema_version') in supported_schema_versions] }}"
+
+    - task_name: shape-list
+      skip_if: "{{ not proceed or mode != 'list' }}"
+      set:
+        - ok: true
+        - data: >-
+            {{ {'requests': sorted([r for r in rows
+                                    if (not status or r.get('status') == status)
+                                    and (role == 'admin' or uid in (r.get('requesters') or []))],
+                                   key=lambda r: (-int(r.get('votes') or 0), str(r.get('slug'))))} }}
+
+    - task_name: read-one
+      skip_if: "{{ not proceed or mode not in ['get', 'set_status'] }}"
+      activity:
+        type: builtin.state.get_state_with_ts
+        input: {in_global_ns: true, namespace: "{{ namespace }}", key: "request:{{ want_slug }}"}
+      output:
+        set:
+          - _fresh: "{{ _ if isinstance(_, dict) else {} }}"
+          - cur_version: "{{ int(_fresh.get('version') or 0) }}"
+          - current: "{{ _fresh.get('value') if isinstance(_fresh.get('value'), dict) else None }}"
+
+    - task_name: shape-get
+      skip_if: "{{ not proceed or mode != 'get' }}"
+      set:
+        - _visible: "{{ current is not None and (role == 'admin' or uid in (current.get('requesters') or [])) }}"
+        - ok: "{{ _visible }}"
+        - data: "{{ {'request': current} if _visible else None }}"
+        - error: "{{ None if _visible else {'code': 'not_found', 'message': 'no request ' + want_slug, 'retryable': False} }}"
+
+    # ══════════════════════════════════════════════════════════════════════
+    # FILE — create, or vote on the same need (compare-and-set, header)
+    # ══════════════════════════════════════════════════════════════════════
+    - task_name: file-request
+      skip_if: "{{ not proceed or mode != 'file' }}"
+      loop:
+        in: "{{ range(cas_attempts) }}"
+        foreach: cas_attempt
+        do:
+          tasks:
+            - task_name: read-fresh
+              activity:
+                type: builtin.state.get_state_with_ts
+                input: {in_global_ns: true, namespace: "{{ namespace }}", key: "request:{{ want_slug }}"}
+              output:
+                set:
+                  - _fresh: "{{ _ if isinstance(_, dict) else {} }}"
+                  - cur_version: "{{ int(_fresh.get('version') or 0) }}"
+                  - current: "{{ _fresh.get('value') if isinstance(_fresh.get('value'), dict) else None }}"
+                  - conflict: false
+
+            - task_name: plan-file
+              set:
+                - _now: "{{ now().isoformat() }}"
+                - _clip: "{{ max_schema_chars }}"
+                - _contract_in: >-
+                    {{ {'activity_type': atype or None,
+                        'input_schema': req.get('input_schema') if isinstance(req.get('input_schema'), dict) and len(json.dumps(req.get('input_schema'))) <= _clip else None,
+                        'output_schema': req.get('output_schema') if isinstance(req.get('output_schema'), dict) and len(json.dumps(req.get('output_schema'))) <= _clip else None,
+                        'side_effects': req.get('side_effects') or None,
+                        'worker_type': str(req.get('worker_type') or '')[:40] or None} }}
+                - _story: "{{ str(req.get('user_story') or '').strip()[:item_chars] }}"
+                - _evid: "{{ str(req.get('evidence') or '').strip()[:item_chars] }}"
+                - filed_created: "{{ current is None }}"
+                - filed_voted: "{{ current is not None and uid not in (current.get('requesters') or []) }}"
+                - new_row: >-
+                    {{ {'schema_version': schema_version, 'slug': want_slug, 'title': req_title,
+                        'problem': str(req.get('problem')).strip()[:problem_chars],
+                        'proposed_contract': _contract_in,
+                        'user_stories': [_story] if _story else [], 'evidence': [_evid] if _evid else [],
+                        'requesters': [uid], 'votes': 1, 'status': 'open', 'note': '',
+                        'created_at': _now, 'created_by': uid, 'updated_at': _now, 'updated_by': uid}
+                       if current is None else
+                       dict(current,
+                            proposed_contract={k: ((current.get('proposed_contract') or {}).get(k) or v)
+                                               for k, v in _contract_in.items()},
+                            user_stories=((current.get('user_stories') or []) + ([_story] if _story and _story not in (current.get('user_stories') or []) else []))[-max_items:],
+                            evidence=((current.get('evidence') or []) + ([_evid] if _evid and _evid not in (current.get('evidence') or []) else []))[-max_items:],
+                            requesters=(current.get('requesters') or []) + ([uid] if filed_voted else []),
+                            votes=int(current.get('votes') or 0) + (1 if filed_voted else 0),
+                            updated_at=_now, updated_by=uid) }}
+
+            - task_name: write-filed
+              activity:
+                type: builtin.state.set_state
+                input:
+                  in_global_ns: true
+                  namespace: "{{ namespace }}"
+                  key: "request:{{ want_slug }}"
+                  value: "{{ new_row }}"
+                  topic: capability-request
+                  expected_version: "{{ cur_version }}"
+              output:
+                set:
+                  - conflict: "{{ isinstance(_, dict) and _.get('ok') is False }}"
+
+            - task_name: filed
+              raise: {if: "{{ not conflict }}", type: break}
+
+    - task_name: shape-file
+      skip_if: "{{ not proceed or mode != 'file' }}"
+      set:
+        - ok: "{{ not conflict }}"
+        - data: "{{ None if conflict else {'request': new_row, 'created': filed_created, 'voted': filed_voted} }}"
+        - error: "{{ {'code': 'conflict', 'message': 'the request kept changing under concurrent filings; try again', 'retryable': True} if conflict else None }}"
+
+    # ══════════════════════════════════════════════════════════════════════
+    # SET_STATUS — the row state machine (admin)
+    # ══════════════════════════════════════════════════════════════════════
+    - task_name: plan-status
+      skip_if: "{{ not proceed or mode != 'set_status' }}"
+      set:
+        - _st: "{{ (current or {}).get('status') }}"
+        - _problem: >-
+            {{ ('not_found', 'no request ' + want_slug) if current is None else
+               ('invalid_input', 'to must be one of ' + ', '.join(statuses)) if to not in statuses else
+               ('invalid_state', 'request ' + want_slug + ' is ' + str(_st) + ', cannot become ' + str(to))
+                 if to not in transitions.get(_st, []) else None }}
+        - _now: "{{ now().isoformat() }}"
+        - new_row: >-
+            {{ None if _problem else
+               dict(current, status=to, note=str(note or current.get('note') or '')[:note_chars], updated_at=_now, updated_by=uid,
+                    **({'delivered_at': _now} if to == 'delivered' else {})) }}
+        - error: "{{ {'code': _problem[0], 'message': _problem[1], 'retryable': False} if _problem else None }}"
+        - proceed: "{{ _problem is None }}"
+
+    - task_name: write-status
+      skip_if: "{{ not proceed or mode != 'set_status' }}"
+      activity:
+        type: builtin.state.set_state
+        input:
+          in_global_ns: true
+          namespace: "{{ namespace }}"
+          key: "request:{{ want_slug }}"
+          value: "{{ new_row }}"
+          topic: capability-request
+          expected_version: "{{ cur_version }}"
+      output:
+        set:
+          - conflict: "{{ isinstance(_, dict) and _.get('ok') is False }}"
+
+    - task_name: shape-status
+      skip_if: "{{ not proceed or mode != 'set_status' }}"
+      set:
+        - ok: "{{ not conflict }}"
+        - data: "{{ None if conflict else {'request': new_row} }}"
+        - error: "{{ {'code': 'conflict', 'message': 'the request changed meanwhile; read it again', 'retryable': True} if conflict else None }}"
+
+    # ══════════════════════════════════════════════════════════════════════
+    # RECONCILE — pending requests whose activity now exists become delivered
+    # ══════════════════════════════════════════════════════════════════════
+    - task_name: plan-reconcile
+      skip_if: "{{ not proceed or mode != 'reconcile' }}"
+      set:
+        - _have: "{{ set(str(t) for t in (activity_types or [])) }}"
+        - _now: "{{ now().isoformat() }}"
+        - to_deliver: >-
+            {{ [dict(r, status='delivered', delivered_at=_now, updated_at=_now, updated_by=uid,
+                     note=('activity ' + str((r.get('proposed_contract') or {}).get('activity_type')) + ' is now in the catalog'))
+                for r in rows if r.get('status') in pending_statuses
+                and (r.get('proposed_contract') or {}).get('activity_type') in _have] }}
+
+    - task_name: write-delivered
+      skip_if: "{{ not proceed or mode != 'reconcile' or not to_deliver }}"
+      loop:
+        in: "{{ to_deliver }}"
+        foreach: done_row
+        do:
+          task_name: write-delivered-row
+          activity:
+            type: builtin.state.set_state
+            input: {in_global_ns: true, namespace: "{{ namespace }}", key: "request:{{ done_row['slug'] }}", value: "{{ done_row }}", topic: capability-request}
+
+    - task_name: shape-reconcile
+      skip_if: "{{ not proceed or mode != 'reconcile' }}"
+      set:
+        - ok: true
+        - data: "{{ {'delivered': [r['slug'] for r in to_deliver]} }}"

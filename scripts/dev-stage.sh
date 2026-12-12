@@ -8,12 +8,14 @@
 #   scripts/dev-stage.sh harness         # the 12 harness packages (workflow/*/)
 #   scripts/dev-stage.sh harness tools memory   # only these harness packages
 #   scripts/dev-stage.sh skeleton        # one agent package: skeleton | measure |
-#                                        #   moco-assistant | ops-assistant
+#                                        #   moco-assistant | ops-assistant | personal-assistant
 #   scripts/dev-stage.sh demo-tools      # demo workflow tools (header.metadata.tool)
 #   scripts/dev-stage.sh moco-evolve     # the moco-evolve toolkit (validate/test/publish/release tools)
 #   scripts/dev-stage.sh chat "hello"    # one turn on a throwaway session
 #   scripts/dev-stage.sh chat "hello" my-session-1
 #   scripts/dev-stage.sh seed ops-assistant   # install an agent's tool manifests
+#   scripts/dev-stage.sh evolve-provider personal-assistant   # import the moco-evolve tools into
+#                                        #   that agent's moco-evolve toolset (admin; plan-19 step 6)
 #   MOCO_AGENT=ops-assistant scripts/dev-stage.sh chat "list pods"
 #
 # Env: MOCO_STAGE (default dev), MOCO_USER_ID (default: $USER), MOCO_ANSWER_TIMEOUT (chat:
@@ -42,6 +44,7 @@ declare -A DIRS=(
   [measure]="$ROOT/eval/measure"
   [moco-assistant]="$ROOT/agents/moco-assistant"
   [ops-assistant]="$ROOT/agents/ops-assistant"
+  [personal-assistant]="$ROOT/agents/personal-assistant"
   [demo-tools]="$ROOT/eval/demo-tools"
   [moco-evolve]="$ROOT/toolkits/moco-evolve"
 )
@@ -98,7 +101,7 @@ case "${1:-all}" in
   all)
     # The harness first: the agent package references it, not the reverse.
     publish_harness
-    for k in skeleton measure moco-assistant ops-assistant; do publish_and_deploy "${DIRS[$k]}"; done
+    for k in skeleton measure moco-assistant ops-assistant personal-assistant; do publish_and_deploy "${DIRS[$k]}"; done
     moco run agent-harness --tier "$STAGE"
     seed ops-assistant
     ;;
@@ -106,7 +109,7 @@ case "${1:-all}" in
     shift
     publish_harness "$@"
     ;;
-  skeleton|measure|moco-assistant|demo-tools|moco-evolve)
+  skeleton|measure|moco-assistant|personal-assistant|demo-tools|moco-evolve)
     publish_and_deploy "${DIRS[$1]}"
     ;;
   ops-assistant)
@@ -115,6 +118,24 @@ case "${1:-all}" in
     ;;
   seed)
     seed "${2:?usage: dev-stage.sh seed <agent_id>}"
+    ;;
+  evolve-provider)
+    # A workflow provider over the deployed moco-evolve package, at agent scope. Each tool's
+    # permission follows its declared side effects (none/read auto, write/external approve);
+    # tool-registry's workflow_min_side_effects keeps deploy and draft runs at write/external.
+    agent="${2:?usage: dev-stage.sh evolve-provider <agent_id>}"
+    tools=(evolve.validate evolve.compose evolve.run_draft evolve.run_tests evolve.read_package evolve.publish evolve.release evolve.request)
+    input="$(python3 -c '
+import json,sys
+agent=sys.argv[1]; tools=sys.argv[2:]
+print(json.dumps({"op":"register_provider","agent_id":agent,"name":"moco-evolve","scope":"agent","kind":"workflow",
+  "import_spec":{"include":["moco-evolve/"+t for t in tools],"defaults":{"toolsets":["moco-evolve"]}}}))' "$agent" "${tools[@]}")"
+    # agent-admin resolves the agent's access lists; an existing provider is updated instead.
+    out="$(moco run agent-harness/agent-admin --tier "$STAGE" -i "$input" 2>&1)" || true
+    if grep -q "already" <<<"$out"; then
+      out="$(moco run agent-harness/agent-admin --tier "$STAGE" -i "${input/register_provider/update_provider}" 2>&1)" || true
+    fi
+    echo "$out" | sed -n '/^Result:/,$p'
     ;;
   chat)
     msg="${2:?usage: dev-stage.sh chat <message> [session_id]}"
@@ -127,7 +148,7 @@ print(json.dumps(d))' "$msg" "${3:-}" "${MOCO_AGENT:-}" "${MOCO_ANSWER_TIMEOUT:-
     moco run agent-harness/agent-cli --tier "$STAGE" --debug -i "$input"
     ;;
   *)
-    echo "unknown command: $1 (all | harness | skeleton | measure | moco-assistant | ops-assistant | demo-tools | moco-evolve | seed | chat)" >&2
+    echo "unknown command: $1 (all | harness | skeleton | measure | moco-assistant | ops-assistant | personal-assistant | demo-tools | moco-evolve | seed | evolve-provider | chat)" >&2
     exit 2
     ;;
 esac

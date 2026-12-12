@@ -115,4 +115,4 @@ main:
                 'error': None if status == 'ok' else
                          {'code': str(_err.get('code') or _st or 'tool_failed'),
                           'message': tool_title + ': ' + str(_err.get('message') or run.get('content') or 'the tool did not run')}} }}
-        - usage: "{{ {'llm_calls': 0, 'classifier_calls': 0, 'tool_calls': 1 if _st in ['ok', 'error'] else 0, 'tokens_in': 0, 'tokens_out': 0} }}"
+        - usage: "{{ {'llm_calls': 0, 'decision_calls': 0, 'tool_calls': 1 if _st in ['ok', 'error'] else 0, 'tokens_in': 0, 'tokens_out': 0} }}"

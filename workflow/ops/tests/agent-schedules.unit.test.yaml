@@ -14,25 +14,25 @@ test_groups:
         input: {mode: install, error: null, namespace_id: team}
         expect:
           assert:
-            - "{{ [r['job'] for r in requests] == ['eval', 'janitor', 'keep_warm', 'knowledge_refresh', 'memory_promote', 'tool_provider_sync', 'tool_stats'] }}"
-            - "{{ requests[1]['schedule_id'] == 'team/agent-harness.janitor' }}"
-            - "{{ requests[1]['create']['name'] == 'agent-harness.janitor' }}"
-            - "{{ requests[1]['create']['namespace'] == 'team' }}"
-            - "{{ requests[1]['create']['wfspec_name'] == 'agent-harness-ops/agent-janitor' }}"
-            - "{{ requests[6]['update']['wfspec_name'] == 'agent-harness-tools/tool-stats-rollup' and requests[3]['update']['wfspec_name'] == 'agent-harness-knowledge/knowledge-refresh' }}"
+            - "{{ [r['job'] for r in requests] == ['catalog_watch', 'eval', 'janitor', 'keep_warm', 'knowledge_refresh', 'memory_promote', 'tool_provider_sync', 'tool_stats'] }}"
+            - "{{ requests[2]['schedule_id'] == 'team/agent-harness.janitor' }}"
+            - "{{ requests[2]['create']['name'] == 'agent-harness.janitor' }}"
+            - "{{ requests[2]['create']['namespace'] == 'team' }}"
+            - "{{ requests[2]['create']['wfspec_name'] == 'agent-harness-ops/agent-janitor' }}"
+            - "{{ requests[7]['update']['wfspec_name'] == 'agent-harness-tools/tool-stats-rollup' and requests[4]['update']['wfspec_name'] == 'agent-harness-knowledge/knowledge-refresh' }}"
             - "{{ all(r['create']['if_exists'] == 'keep' for r in requests) }}"
 
       - id: an-off-by-default-job-is-created-paused-and-an-update-never-sends-paused
         input: {mode: install, error: null, namespace_id: team}
         expect:
           assert:
-            - "{{ requests[2]['create']['spec'] == {'every_sec': 300, 'paused': True, 'note': 'agent-harness job keep_warm'} }}"
-            - "{{ requests[1]['create']['spec']['paused'] == False }}"
+            - "{{ requests[3]['create']['spec'] == {'every_sec': 300, 'paused': True, 'note': 'agent-harness job keep_warm'} }}"
+            - "{{ requests[2]['create']['spec']['paused'] == False }}"
             - "{{ all('paused' not in r['update']['spec'] for r in requests) }}"
             # The nightly eval (§6.17.6) is off by default too: each case is a real turn.
-            - "{{ requests[0]['create']['spec'] == {'every_sec': 86400, 'paused': True, 'note': 'agent-harness job eval'} and requests[0]['create']['wfspec_name'] == 'agent-harness-evolve/eval-run-all' }}"
-            - "{{ requests[2]['create']['input_data'] == {'agent_id': 'skeleton'} }}"
-            - "{{ requests[2]['update']['input_data'] == {'agent_id': 'skeleton'} }}"
+            - "{{ requests[1]['create']['spec'] == {'every_sec': 86400, 'paused': True, 'note': 'agent-harness job eval'} and requests[1]['create']['wfspec_name'] == 'agent-harness-evolve/eval-run-all' }}"
+            - "{{ requests[3]['create']['input_data'] == {'agent_id': 'skeleton'} }}"
+            - "{{ requests[3]['update']['input_data'] == {'agent_id': 'skeleton'} }}"
 
       - id: the-job-table-is-the-source-of-the-specs
         input:

@@ -8,7 +8,7 @@
 #   message, history   {kind: chat, messages, response_format: json_object,
 #                       schema: {rewritten_query}}
 #
-# Decision role (the caller picks it). The router runs this ONLY when System One
+# Utility role (the caller picks it). The router runs this ONLY when System One
 # says the message needs the conversation (needs_context) and the profile wants a
 # rewrite; on any failure it keeps the original (15 s, 1 attempt). Wording ported
 # from the old agent's query-analyzer. `history` is the router_view: the last 4

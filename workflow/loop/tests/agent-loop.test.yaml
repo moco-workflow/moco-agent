@@ -73,7 +73,7 @@ test_cases:
         - used_memory: ["mem:fact:helm"]
       assert:
         - "{{ [s['state'] for s in trace['steps']] == ['thinking', 'checking'] }}"
-        - "{{ usage['llm_calls'] == 1 and usage['tokens_in'] == 5 and usage['classifier_calls'] == 0 }}"
+        - "{{ usage['llm_calls'] == 1 and usage['tokens_in'] == 5 and usage['decision_calls'] == 0 }}"
 
   - id: a-model-failure-is-status-error-never-raised
     input: {profile: *chat, query: "hello", context_bundle: *bundle, config: *config}
@@ -104,7 +104,7 @@ test_cases:
       assert:
         - "{{ [s['state'] for s in trace['steps']] == ['retrieving', 'thinking', 'checking'] }}"
         - "{{ trace['steps'][0]['passages'] == 2 and trace['steps'][2]['cited'] == [2] }}"
-        - "{{ usage['classifier_calls'] == 3 }}"
+        - "{{ usage['decision_calls'] == 3 }}"
 
   - id: a-weakly-grounded-answer-is-kept-with-a-note
     input: {profile: *rag, query: "retries?", router: {sources: [moco-docs]}, context_bundle: *bundle, config: *config}
@@ -143,7 +143,7 @@ test_cases:
         - status: declined
         - answer: "I couldn't find that in moco-docs. I can answer questions about moco-docs."
       assert:
-        - "{{ usage['llm_calls'] == 0 and usage['classifier_calls'] == 0 }}"
+        - "{{ usage['llm_calls'] == 0 and usage['decision_calls'] == 0 }}"
 
   - id: the-decline-names-claude-when-the-agent-has-it
     input: {profile: *rag, query: "q", router: {sources: [moco-docs]}, context_bundle: *bundle, config: {knowledge: {sources: [moco-docs]}, profiles: [chat, rag, claude]}}

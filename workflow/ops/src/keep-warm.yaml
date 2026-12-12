@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
 # ================================================================================
-# KEEP-WARM — one tiny System One call so a self-hosted classifier stays loaded
+# KEEP-WARM — one tiny System One call so a self-hosted decision model stays loaded
 # ================================================================================
 #
 #   in         out
@@ -40,7 +40,7 @@ main:
         set:
           - cfg: "{{ (((_ or {}).get('data') or {}).get('config')) or {} }}"
           - refs: "{{ (((_ or {}).get('data') or {}).get('resolved_refs')) or {} }}"
-    - task_name: warm-classifier
+    - task_name: warm-decision-model
       workflow:
         ref: agent-harness-foundation/decide
         mode: inline

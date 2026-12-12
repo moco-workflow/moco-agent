@@ -1,6 +1,6 @@
 test_type: integration-test
 
-# agent-config's model roles (inference, decision, classifier, embedding): what the
+# agent-config's model roles (inference, utility, decision, embedding): what the
 # user tier may set, and how a catalog pick brings its provider (design §6.1.1). Split
 # from agent-config.test.yaml, whose aliases hit the YAML parser's alias limit.
 #
@@ -34,7 +34,7 @@ test_data:
     defaults:
       models:
         inference: {provider: deepseek, model: deepseek-v4-pro, max_tokens: 1200, temperature: 0.2}
-        decision: null
+        utility: null
       limits: {turn_budget_sec: 110, max_queued_messages: 1, retire_after_idle_sec: 86400}
       memory: {short_term: {recent_turns: 6}}
       access: {denied_user_ids: [], guest_user_ids: [guest], admin_user_ids: [], guest_profiles: [chat]}
@@ -53,8 +53,15 @@ test_data:
           apikey_secret_key: OPENAI_KEY
           models:
             - {id: gpt-4o, max_tokens: 900, tools: true, json_mode: true}
+        # a gateway listing the same model id as openai, behind its own endpoint
+        - id: opencode
+          kind: inference
+          base_urls: ["https://opencode.ai/inference/openai/v1"]
+          apikey_secret_key: OPENCODE_KEY
+          models:
+            - {id: gpt-4o, max_tokens: 900, tools: true, json_mode: true}
         - id: laya-embed
-          kind: classifier
+          kind: decision
           base_urls: ["http://mocopi-4:8000", "http://localhost:8001"]
           apikey_secret_key: LAYA_KEY
           models:
@@ -71,6 +78,18 @@ test_data:
           apikey_secret_key: OPENAI_KEY
           models:
             - {id: text-embedding-3-small, embed_dim: 1536}
+        - id: opencode-embed
+          kind: embedding
+          base_urls: ["https://opencode.ai/inference/openai/v1"]
+          apikey_secret_key: OPENCODE_KEY
+          models:
+            - {id: text-embedding-3-small, embed_dim: 1536}
+        - id: opencode-systemone
+          kind: decision
+          base_urls: ["https://opencode.ai/inference/systemone"]
+          apikey_secret_key: OPENCODE_KEY
+          models:
+            - {id: jev-1.14}
   agent_row: &agent_row
     schema_version: 1
     version: 3
@@ -92,13 +111,13 @@ test_cases:
       - {step_name: load-registry, _: *registry}
       - {step_name: load-defaults, _: *defaults}
       - {step_name: read-agent-tier, _: {schema_version: 1, version: 1, sections: {models: {inference: {base_url: "https://api.deepseek.com", apikey_secret_key: DS_KEY}}}}}
-      - {step_name: read-user-tier, _: {schema_version: 1, version: 1, sections: {models: {inference: {model: gpt-4o}, decision: {model: deepseek-v4-pro}}}}}
+      - {step_name: read-user-tier, _: {schema_version: 1, version: 1, sections: {models: {inference: {model: gpt-4o}, utility: {model: deepseek-v4-pro}}}}}
     expect:
       assert:
         # another provider: its endpoint and key; the agent tier's temperature survives
         - "{{ data['config']['models']['inference'] == {'provider': 'openai', 'model': 'gpt-4o', 'max_tokens': 1200, 'temperature': 0.2, 'base_url': 'https://api.openai.com/v1', 'apikey_secret_key': 'OPENAI_KEY'} }}"
-        # the decision role was null; a catalog model there gets the catalog endpoint too
-        - "{{ data['config']['models']['decision']['provider'] == 'deepseek' and data['config']['models']['decision']['model'] == 'deepseek-v4-pro' }}"
+        # the utility role was null; a catalog model there gets the catalog endpoint too
+        - "{{ data['config']['models']['utility']['provider'] == 'deepseek' and data['config']['models']['utility']['model'] == 'deepseek-v4-pro' }}"
         - "{{ data['tiers']['user']['models']['inference'] == {'model': 'gpt-4o'} and 'persona_text' in data['user_settable'] }}"
 
   - id: a-user-picked-model-from-the-same-provider-keeps-the-agent-endpoint
@@ -113,7 +132,7 @@ test_cases:
         - "{{ data['config']['models']['inference']['base_url'] == 'https://gw.internal/ds' and data['config']['models']['inference']['apikey_secret_key'] == 'DS_KEY' }}"
         - "{{ data['config']['models']['inference']['model'] == 'deepseek-v4-pro' }}"
 
-  - id: user-picks-for-classifier-and-embedding-bring-their-catalog-provider
+  - id: user-picks-for-decision-model-and-embedding-bring-their-catalog-provider
     input: {mode: resolve, agent_id: skeleton}
     mocks:
       - {step_name: load-registry, _: *registry}
@@ -125,12 +144,12 @@ test_cases:
           version: 1
           sections:
             models:
-              classifier: {model: laya, base_url: "http://localhost:8001"}
+              decision: {model: laya, base_url: "http://localhost:8001"}
               embedding: {model_name: text-embedding-3-small}
     expect:
       assert:
         # the picked catalog endpoint; the provider's key
-        - "{{ data['config']['models']['classifier'] == {'model': 'laya', 'base_url': 'http://localhost:8001', 'provider': 'laya-embed', 'apikey_secret_key': 'LAYA_KEY'} }}"
+        - "{{ data['config']['models']['decision'] == {'model': 'laya', 'base_url': 'http://localhost:8001', 'provider': 'laya-embed', 'apikey_secret_key': 'LAYA_KEY'} }}"
         # no endpoint picked: the provider's first; the model's embed_dim; no max_tokens
         - "{{ data['config']['models']['embedding'] == {'model_name': 'text-embedding-3-small', 'provider': 'openai-embed', 'base_url': 'https://api.openai.com/v1', 'apikey_secret_key': 'OPENAI_KEY', 'embed_dim': 1536} }}"
 
@@ -146,6 +165,65 @@ test_cases:
         # same provider: the agent's key stays, only the endpoint moves
         - "{{ data['config']['models']['embedding'] == {'provider': 'ollama-embed', 'model_name': 'nomic-embed-text', 'embed_dim': 768, 'base_url': 'http://localhost:11434/v1', 'apikey_secret_key': 'AGENT_KEY'} }}"
 
+  - id: a-shared-model-id-resolves-to-the-provider-of-the-picked-endpoint
+    input: {mode: resolve, agent_id: skeleton}
+    mocks:
+      - {step_name: load-registry, _: *registry}
+      - {step_name: load-defaults, _: *defaults}
+      - {step_name: read-agent-tier, _: null}
+      - {step_name: read-user-tier, _: {schema_version: 1, version: 1, sections: {models: {inference: {model: gpt-4o, base_url: "https://opencode.ai/inference/openai/v1"}}}}}
+    expect:
+      assert:
+        # gpt-4o is under openai (listed first) and opencode: the endpoint picks opencode
+        - "{{ data['config']['models']['inference']['provider'] == 'opencode' and data['config']['models']['inference']['apikey_secret_key'] == 'OPENCODE_KEY' }}"
+        - "{{ data['config']['models']['inference']['base_url'] == 'https://opencode.ai/inference/openai/v1' }}"
+
+  - id: a-shared-model-id-resolves-to-the-picked-provider
+    input: {mode: resolve, agent_id: skeleton}
+    mocks:
+      - {step_name: load-registry, _: *registry}
+      - {step_name: load-defaults, _: *defaults}
+      - {step_name: read-agent-tier, _: {schema_version: 1, version: 1, sections: {models: {inference: {provider: opencode, model: gpt-4o, base_url: "https://opencode.ai/inference/openai/v1", apikey_secret_key: OPENCODE_KEY}}}}}
+      - {step_name: read-user-tier, _: {schema_version: 1, version: 1, sections: {models: {inference: {provider: openai, model: gpt-4o}}}}}
+    expect:
+      assert:
+        # no endpoint picked, but a provider: openai's endpoint and key, not the agent's
+        - "{{ data['config']['models']['inference']['provider'] == 'openai' and data['config']['models']['inference']['apikey_secret_key'] == 'OPENAI_KEY' }}"
+        - "{{ data['config']['models']['inference']['base_url'] == 'https://api.openai.com/v1' }}"
+
+  - id: a-shared-model-id-keeps-the-current-provider
+    input: {mode: resolve, agent_id: skeleton}
+    mocks:
+      - {step_name: load-registry, _: *registry}
+      - {step_name: load-defaults, _: *defaults}
+      - {step_name: read-agent-tier, _: {schema_version: 1, version: 1, sections: {models: {inference: {provider: opencode, model: deepseek-v4-pro, base_url: "https://opencode.ai/inference/openai/v1", apikey_secret_key: AGENT_OC_KEY}}}}}
+      - {step_name: read-user-tier, _: {schema_version: 1, version: 1, sections: {models: {inference: {model: gpt-4o}}}}}
+    expect:
+      assert:
+        # only a model: the agent tier's provider serves it, so its endpoint and key stay
+        - "{{ data['config']['models']['inference'] == {'provider': 'opencode', 'model': 'gpt-4o', 'base_url': 'https://opencode.ai/inference/openai/v1', 'apikey_secret_key': 'AGENT_OC_KEY', 'max_tokens': 1200, 'temperature': 0.2} }}"
+
+  - id: opencode-embedding-and-decision-model-picks-bring-their-provider
+    input: {mode: resolve, agent_id: skeleton}
+    mocks:
+      - {step_name: load-registry, _: *registry}
+      - {step_name: load-defaults, _: *defaults}
+      - {step_name: read-agent-tier, _: null}
+      - step_name: read-user-tier
+        _:
+          schema_version: 1
+          version: 1
+          sections:
+            models:
+              decision: {model: jev-1.14}
+              embedding: {model_name: text-embedding-3-small, base_url: "https://opencode.ai/inference/openai/v1"}
+    expect:
+      assert:
+        # a model id only opencode-systemone serves: its endpoint and key
+        - "{{ data['config']['models']['decision']['provider'] == 'opencode-systemone' and data['config']['models']['decision']['base_url'] == 'https://opencode.ai/inference/systemone' and data['config']['models']['decision']['apikey_secret_key'] == 'OPENCODE_KEY' }}"
+        # shared with openai-embed (listed first): the picked endpoint decides
+        - "{{ data['config']['models']['embedding'] == {'model_name': 'text-embedding-3-small', 'provider': 'opencode-embed', 'base_url': 'https://opencode.ai/inference/openai/v1', 'apikey_secret_key': 'OPENCODE_KEY', 'embed_dim': 1536} }}"
+
   - id: a-user-secret-name-wins-over-the-catalogs
     input: {mode: resolve, agent_id: skeleton}
     mocks:
@@ -158,12 +236,12 @@ test_cases:
         - "{{ data['config']['models']['inference']['provider'] == 'openai' and data['config']['models']['inference']['apikey_secret_key'] == 'MY_OWN_KEY' }}"
         - "{{ data['config']['models']['inference']['max_tokens'] == 800 and data['config']['models']['inference']['base_url'] == 'https://api.openai.com/v1' }}"
 
-  - id: a-user-may-pick-catalog-classifier-and-embedding-models-and-endpoints
+  - id: a-user-may-pick-catalog-decision-model-and-embedding-models-and-endpoints
     input:
       mode: validate
       agent_id: skeleton
       scope: user
-      partial: {models: {classifier: {model: laya, base_url: "http://localhost:8001"}, embedding: {model_name: nomic-embed-text, base_url: "http://localhost:11434/v1"}}}
+      partial: {models: {decision: {model: laya, base_url: "http://localhost:8001"}, embedding: {model_name: nomic-embed-text, base_url: "http://localhost:11434/v1"}}}
     mocks: *resolve_mocks
     expect:
       output:
@@ -176,7 +254,7 @@ test_cases:
       scope: user
       partial:
         models:
-          classifier: {provider: mine, model: other, base_url: "http://localhost:9999", apikey_secret_key: MY_KEY}
+          decision: {provider: mine, model: other, base_url: "http://localhost:9999", apikey_secret_key: MY_KEY}
           embedding: {model_name: my-embed, base_url: "https://emb.example/v1", embed_dim: 384}
     mocks: *resolve_mocks
     expect:
@@ -188,12 +266,12 @@ test_cases:
       mode: validate
       agent_id: skeleton
       scope: user
-      partial: {models: {inference: {base_url: "ftp://x"}, embedding: {embed_dim: 0}, classifier: {enabled: false}}}
+      partial: {models: {inference: {base_url: "ftp://x"}, embedding: {embed_dim: 0}, decision: {enabled: false}}}
     mocks: *resolve_mocks
     expect:
       assert:
         # enabled is agent-tier only
-        - "{{ sorted(e['path'] for e in data['errors']) == ['$.models.classifier.enabled', '$.models.embedding.embed_dim', '$.models.inference.base_url'] }}"
+        - "{{ sorted(e['path'] for e in data['errors']) == ['$.models.decision.enabled', '$.models.embedding.embed_dim', '$.models.inference.base_url'] }}"
 
   - id: a-session-still-picks-catalog-models-only
     input:
@@ -212,11 +290,11 @@ test_cases:
       - {step_name: load-registry, _: *registry}
       - {step_name: load-defaults, _: *defaults}
       - {step_name: read-agent-tier, _: null}
-      - {step_name: read-user-tier, _: {schema_version: 1, version: 1, sections: {models: {classifier: {provider: mine, model: laya, base_url: "http://my-laya:8000", apikey_secret_key: MY_KEY}}}}}
+      - {step_name: read-user-tier, _: {schema_version: 1, version: 1, sections: {models: {decision: {provider: mine, model: laya, base_url: "http://my-laya:8000", apikey_secret_key: MY_KEY}}}}}
     expect:
       assert:
         # laya is a catalog model, but the URL is not one of its provider's: no catalog fill
-        - "{{ data['config']['models']['classifier'] == {'provider': 'mine', 'model': 'laya', 'base_url': 'http://my-laya:8000', 'apikey_secret_key': 'MY_KEY'} }}"
+        - "{{ data['config']['models']['decision'] == {'provider': 'mine', 'model': 'laya', 'base_url': 'http://my-laya:8000', 'apikey_secret_key': 'MY_KEY'} }}"
 
   - id: a-user-may-set-secret-name-max-tokens-and-temperature
     input:
@@ -234,10 +312,10 @@ test_cases:
       mode: validate
       agent_id: skeleton
       scope: user
-      partial: {models: {inference: {apikey_secret_key: "bad key!", max_tokens: 0, temperature: 3}, classifier: {max_tokens: 5}}}
+      partial: {models: {inference: {apikey_secret_key: "bad key!", max_tokens: 0, temperature: 3}, decision: {max_tokens: 5}}}
     mocks: *resolve_mocks
     expect:
       assert:
-        # classifier max_tokens is not a user path at all
-        - "{{ sorted(e['path'] for e in data['errors']) == ['$.models.classifier.max_tokens', '$.models.inference.apikey_secret_key', '$.models.inference.max_tokens', '$.models.inference.temperature'] }}"
+        # decision model max_tokens is not a user path at all
+        - "{{ sorted(e['path'] for e in data['errors']) == ['$.models.decision.max_tokens', '$.models.inference.apikey_secret_key', '$.models.inference.max_tokens', '$.models.inference.temperature'] }}"
 

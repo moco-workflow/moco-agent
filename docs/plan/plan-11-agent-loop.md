@@ -142,10 +142,8 @@ provisional) gates `grounded` and the "could not verify" note.
   `done` state and exposed with `output_name`, F41.)
 - **F38**: the session bounds the loop with its `sync` run timeout, and catches on the calling
   task (`on_error`) so the timeout cannot fail the entity. Inside the loop there is no per-call bound yet.
-- **F37 (open, platform)**: the `answering` state's hard `timeout_sec = time left − 2s` and the
-  phase-2 `tool_choice=none` forced call both need what the platform does not offer (literal
-  activity timeouts, literal `tool_choice`). Plan for literal variants, or ask for the platform
-  change before phase 2.
+- **F37 (resolved)**: activity timeouts take expressions (2026-10-16) and so does `tool_choice`
+  (2026-12-08). `answering` still omits the tools rather than sending `tool_choice: none`.
 - **P18**: the loop runs as a `sync` child, so it is resolved afresh on every turn. A live
   session that has not yet upgraded may call a newer loop: keep the profile contract backward
   compatible within a major.

@@ -30,7 +30,7 @@ test_data:
     defaults:
       models:
         inference: {provider: deepseek, model: deepseek-v4-pro, max_tokens: 1200, temperature: 0.2}
-        decision: null
+        utility: null
       limits: {turn_budget_sec: 110, max_queued_messages: 1, retire_after_idle_sec: 86400}
       memory: {short_term: {recent_turns: 6}}
       access: {denied_user_ids: [], guest_user_ids: [guest], admin_user_ids: [], guest_profiles: [chat]}
@@ -50,7 +50,7 @@ test_data:
           models:
             - {id: gpt-4o, max_tokens: 900, tools: true, json_mode: true}
         - id: laya-embed
-          kind: classifier
+          kind: decision
           base_urls: ["http://mocopi-4:8000", "http://localhost:8001"]
           apikey_secret_key: LAYA_KEY
           models:
@@ -189,12 +189,12 @@ test_cases:
       assert:
         - "{{ sorted(e['path'] for e in data['errors']) == ['$.agent_id', '$.harness'] }}"
 
-  - id: the-decision-model-needs-json-mode
+  - id: the-utility-model-needs-json-mode
     input: {mode: validate, agent_id: skeleton, scope: user, partial: {models: {inference: {model: tiny-chat}}}}
     mocks: *resolve_mocks
     expect:
       assert:
-        - "{{ [e['message'] for e in data['errors']] == ['the decision model tiny-chat lacks json_mode'] }}"
+        - "{{ [e['message'] for e in data['errors']] == ['the utility model tiny-chat lacks json_mode'] }}"
 
   - id: disabling-the-default-profile-is-refused
     input: {mode: validate, agent_id: skeleton, scope: user, partial: {disabled_profiles: [chat]}}
@@ -212,11 +212,67 @@ test_cases:
       - {step_name: read-agent-tier, _: *agent_row}
       - {step_name: read-user-tier, _: *user_row}
       - {step_name: authorize-write, _: {ok: true, data: {allow: true, reason: ok}}}
-      - {step_name: write-user-tier, _: null}
+      - {step_name: read-tier-fresh, _: {value: *user_row, version: 5}}
+      - {step_name: write-user-tier, _: {ok: true, version: 6}}
     expect:
       output:
         - ok: true
         - data: {config_version: "d0.3.0+a0.2.0+g3+u8"}
+
+  # Compare-and-set (P15). Between resolve and write another admin saved a different section
+  # (version 7 -> 8, storage 5 -> 6): the write conflicts, the retry re-merges the patch
+  # into the fresh row, and both changes land.
+  - id: a-concurrent-save-of-another-section-is-merged-not-lost
+    input: {mode: save, agent_id: skeleton, scope: user, patch: {persona_text: "Be brief."}}
+    mocks:
+      - {step_name: load-registry, _: *registry}
+      - {step_name: load-defaults, _: *defaults}
+      - {step_name: read-agent-tier, _: *agent_row}
+      - {step_name: read-user-tier, _: *user_row}
+      - {step_name: authorize-write, _: {ok: true, data: {allow: true, reason: ok}}}
+      - step_name: read-tier-fresh
+        _: >-
+          {{ {'version': 5, 'value': {'schema_version': 1, 'version': 7,
+                                      'sections': {'persona_text': 'Answer in French.', 'disabled_profiles': ['rag']}}}
+             if cas_attempt == 0 else
+             {'version': 6, 'value': {'schema_version': 1, 'version': 8,
+                                      'sections': {'persona_text': 'Answer in French.', 'disabled_profiles': []}}} }}
+      - step_name: write-user-tier
+        _: "{{ {'ok': False, 'code': 'conflict', 'version': 6} if cas_attempt == 0 else {'ok': True, 'version': 7} }}"
+    expect:
+      assert:
+        # u9: the row the retry re-read (version 8) + 1, not the resolved one (7) + 1.
+        - "{{ ok == True and data['config_version'] == 'd0.3.0+a0.2.0+g3+u9' }}"
+
+  - id: a-save-that-keeps-conflicting-is-a-retryable-error
+    input: {mode: save, agent_id: skeleton, scope: user, patch: {persona_text: "Be brief."}}
+    mocks:
+      - {step_name: load-registry, _: *registry}
+      - {step_name: load-defaults, _: *defaults}
+      - {step_name: read-agent-tier, _: *agent_row}
+      - {step_name: read-user-tier, _: *user_row}
+      - {step_name: authorize-write, _: {ok: true, data: {allow: true, reason: ok}}}
+      - {step_name: read-tier-fresh, _: {value: *user_row, version: 5}}
+      - {step_name: write-user-tier, _: {ok: false, code: conflict, version: 6}}
+    expect:
+      output:
+        - ok: false
+        - data: null
+        - error: {code: conflict, message: "the user tier kept changing under concurrent saves", retryable: true}
+
+  - id: a-tier-row-of-a-newer-schema-is-not-overwritten
+    input: {mode: save, agent_id: skeleton, scope: user, patch: {persona_text: "Be brief."}}
+    mocks:
+      - {step_name: load-registry, _: *registry}
+      - {step_name: load-defaults, _: *defaults}
+      - {step_name: read-agent-tier, _: *agent_row}
+      - {step_name: read-user-tier, _: *user_row}
+      - {step_name: authorize-write, _: {ok: true, data: {allow: true, reason: ok}}}
+      - {step_name: read-tier-fresh, _: {value: {schema_version: 99, version: 9, sections: {}}, version: 6}}
+      - {step_name: write-user-tier, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'invalid_state' }}"
 
   - id: an-agent-tier-save-needs-an-admin
     input: {mode: save, agent_id: skeleton, scope: agent, patch: {limits: {turn_budget_sec: 60}}}
@@ -256,7 +312,8 @@ test_cases:
       - {step_name: read-agent-tier, _: *agent_row}
       - {step_name: read-user-tier, _: null}
       - {step_name: authorize-write, _: {ok: true, data: {allow: true, reason: ok}}}
-      - {step_name: write-agent-tier, _: null}
+      - {step_name: read-tier-fresh, _: {value: *agent_row, version: 2}}
+      - {step_name: write-agent-tier, _: {ok: true, version: 3}}
     expect:
       output:
         - ok: true

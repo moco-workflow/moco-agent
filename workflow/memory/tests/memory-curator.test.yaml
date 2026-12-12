@@ -4,7 +4,7 @@ test_type: integration-test
 # EXIT CHECK (§19 phase 2): a repeated lesson dedups with NO chat-model call -- the
 # `extract-candidates` mock is the sentinel that it never ran. Also: every gate stop,
 # new and conflicted saves, a duplicate key from extraction, tombstones (forget →
-# not relearned), the classifier down. System One (decide) and every memory-store
+# not relearned), the decision model down. System One (decide) and every memory-store
 # call are mocked by task name.
 
 wfspec:
@@ -65,7 +65,7 @@ test_cases:
       assert:
         - "{{ data['stopped_at'] == 'gate' }}"
 
-  - id: the-classifier-down-learns-nothing
+  - id: the-decision-model-down-learns-nothing
     input: {agent_id: ops, session_id: s9, exchanges: *lesson_exchange, config: *config}
     mocks:
       - {step_name: gate-exchanges, _: {ok: true, data: {results: [{ok: false, error: {code: unavailable}}]}}}

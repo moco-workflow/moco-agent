@@ -7,10 +7,13 @@
 #                                                      feedback}], totals: {quality, feedback}}
 #   list_eval_cases       -                           {cases}  (disabled ones too)
 #   set_eval_case         id, to: active|disabled     {case}
+#   save_eval_case        case_spec {id, kind, q, ...}  {case, created}  (eval-store save_case)
 #   list_eval_runs        limit?                      {runs}   (newest first)
 #   run_eval              case_ids?                   {started, workflow_id}
 #   list_shared_feedback  limit?                      {cases}  (consented 👎 exchanges)
 #   feedback_to_case      key, kind?, keywords?, id?  {case, created}
+#   list_requests         status?                     {requests}  capability requests (plan-20 G4)
+#   set_request_status    slug, to, note?             {request}   capability-request set_status
 #
 # ADMIN ONLY, every op: the caller's role is checked here (access identify on the
 # resolved config), and the owners check again (eval-store, session-store list_shared).
@@ -28,8 +31,8 @@ header:
   workflow_name: admin.evolution
 
 context:
-  valid_ops: ["quality_report", "list_eval_cases", "set_eval_case", "list_eval_runs", "run_eval",
-              "list_shared_feedback", "feedback_to_case"]
+  valid_ops: ["quality_report", "list_eval_cases", "set_eval_case", "save_eval_case", "list_eval_runs", "run_eval",
+              "list_shared_feedback", "feedback_to_case", "list_requests", "set_request_status"]
   max_days: 14
   max_rows: 400
   quality_keys: ["turns", "error", "declined", "setup", "ungrounded", "unanswered", "router_default", "check_degraded", "tool_errors"]
@@ -59,6 +62,10 @@ input:
   key:
   kind:
   keywords: []
+  slug:
+  status:
+  note:
+  case_spec: {}
 
 output:
   ok: "{{ ok }}"
@@ -175,18 +182,39 @@ main:
 
     # ── eval cases and runs (eval-store) ─────────────────────────────────
     - task_name: call-eval-store
-      skip_if: "{{ not proceed or op not in ['list_eval_cases', 'set_eval_case', 'list_eval_runs'] }}"
+      skip_if: "{{ not proceed or op not in ['list_eval_cases', 'set_eval_case', 'save_eval_case', 'list_eval_runs'] }}"
       workflow:
         ref: agent-harness-evolve/eval-store
         mode: inline
         input:
-          mode: "{{ {'list_eval_cases': 'list_cases', 'set_eval_case': 'set_case_status', 'list_eval_runs': 'list_runs'}[op] }}"
+          mode: "{{ {'list_eval_cases': 'list_cases', 'set_eval_case': 'set_case_status', 'save_eval_case': 'save_case', 'list_eval_runs': 'list_runs'}[op] }}"
           agent_id: "{{ agent_id }}"
           config: "{{ cfg }}"
           include_disabled: true
+          case: "{{ case_spec or {} }}"
           id: "{{ id }}"
           to: "{{ to }}"
           limit: "{{ limit }}"
+      output:
+        set:
+          - ok: "{{ bool((_ or {}).get('ok')) }}"
+          - data: "{{ (_ or {}).get('data') }}"
+          - error: "{{ (_ or {}).get('error') }}"
+
+    # ── capability requests (capability-request, plan-20 G4) ──────────────
+    - task_name: call-capability-request
+      skip_if: "{{ not proceed or op not in ['list_requests', 'set_request_status'] }}"
+      workflow:
+        ref: agent-harness-evolve/capability-request
+        mode: inline
+        input:
+          mode: "{{ {'list_requests': 'list', 'set_request_status': 'set_status'}[op] }}"
+          agent_id: "{{ agent_id }}"
+          config: "{{ cfg }}"
+          status: "{{ status }}"
+          slug: "{{ slug }}"
+          to: "{{ to }}"
+          note: "{{ note }}"
       output:
         set:
           - ok: "{{ bool((_ or {}).get('ok')) }}"

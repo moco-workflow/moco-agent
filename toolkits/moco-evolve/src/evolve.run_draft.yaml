@@ -1,0 +1,135 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# EVOLVE.RUN_DRAFT — run draft wfspec files once, without publishing (design §6.17.7)
+# ================================================================================
+# The solve ladder's rung 2: the model composed a small workflow, now run it.
+# 1. the files: path -> YAML text; the entry wfspec is `workflow` (else the only one);
+# 2. a STATIC GUARD over the text -- a guard against mistakes, NOT a sandbox: refuse a draft
+#    that names builtin.deploy*, builtin.schedule*, builtin.execute_workflow, claude_agent.*,
+#    opencode_agent.*, or refs an agent-harness* / moco-evolve package. A dynamic activity
+#    type or ref is not seen; it is listed as `dynamic` so the approver knows;
+# 3. builtin.wfspec.validate; stop on an error;
+# 4. run it as content in the NORMAL runtime, as the caller (`workflow` task, contents_yaml,
+#    mode sync), the pattern of sys.run_test.integration. No sandbox exists yet (platform
+#    P-4 / P-5): authority is the caller's, which is why the tool declares `external` and
+#    tool-registry's workflow_min_side_effects keeps it there. When P-5 lands this calls
+#    sys.run_draft instead, with the same contract.
+# A failed run is DATA (ok false, error), so the model can fix the draft and retry.
+# ================================================================================
+
+header:
+  schema_version: 2.0.0
+  workflow_name: evolve.run_draft
+  metadata:
+    tool:
+      name: evolve_run_draft
+      description: >-
+        Run draft moco wfspec files (DSL v2 YAML, path -> text) once, as you, without publishing
+        them. Validates first and refuses drafts that deploy, schedule, start coding agents or
+        call the agent harness. `workflow` names the entry wfspec when there are several; `input`
+        is its input. Returns ok, the output or the error, and the activities the draft uses.
+        To keep a draft that worked, publish the same files with evolve_publish.
+      parameters:
+        type: object
+        properties:
+          files: {type: object, description: "path -> YAML text, e.g. {\"src/fetch-title.yaml\": \"header: ...\"}"}
+          workflow: {type: string, description: "workflow_name of the entry wfspec; optional with one file."}
+          input: {type: object, description: "The entry wfspec's input."}
+        required: [files]
+      side_effects: external
+      timeout_sec: 240
+
+input:
+  files: {}
+  workflow:
+  input: {}
+  caller_agent_id:
+
+context:
+  run_timeout_sec: 220
+  # Activity types (prefix when ending in '.') and package refs a draft may not name.
+  guarded_activities: ["builtin.deploy.", "builtin.schedule.", "builtin.execute_workflow", "claude_agent.", "opencode_agent."]
+  guarded_ref_prefixes: ["agent-harness", "moco-evolve"]
+  report: {}
+  run_output:
+  run_error:
+
+output:
+  ok: "{{ run_error is None }}"
+  workflow: "{{ entry_name }}"
+  output: "{{ run_output }}"
+  error: "{{ run_error }}"
+  activities: "{{ activity_types }}"
+  dynamic: "{{ dynamic_refs }}"
+
+main:
+  tasks:
+    - task_name: check-input
+      set:
+        - _files: "{{ {str(k): str(v) for k, v in (files or {}).items()} if isinstance(files, dict) else {} }}"
+        - src_files: "{{ {k: v for k, v in sorted(_files.items()) if k.lower().endswith(('.yaml', '.yml')) and not k.lower().endswith(('.test.yaml', '.test.yml'))} }}"
+        - _names: >-
+            {{ {k: (re.search(r'(?m)^\s*workflow_name:\s*[\'"]?([^\'"\s#]+)', v) or [None, None])[1] for k, v in src_files.items()} }}
+        - entry_name: "{{ str(workflow).strip() if workflow else (list(_names.values())[0] if len(_names) == 1 else None) }}"
+        - _entry_path: "{{ next((k for k, n in _names.items() if n == entry_name), None) }}"
+        # The entry first: contents_yaml runs item 0, the rest resolve as its children.
+        - bundle: "{{ ([src_files[_entry_path]] + [v for k, v in src_files.items() if k != _entry_path]) if _entry_path else [] }}"
+        - _all: "{{ chr(10).join(src_files.values()) }}"
+        - activity_types: >-
+            {{ sorted(set(re.findall(r'(?m)^\s*(?:-\s*)?type:\s*[\'"]?([a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+)[\'"]?\s*$', _all))) }}
+        - _refs: >-
+            {{ re.findall(r'(?m)^\s*(?:-\s*)?ref:\s*[\'"]?([^\'"\s#]+)', _all) }}
+        # A `type:` or `ref:` holding an expression cannot be checked statically.
+        - dynamic_refs: >-
+            {{ len(re.findall(r'(?m)^\s*(?:-\s*)?(?:type|ref):\s*[\'"]?' + re.escape(chr(123) * 2), _all)) }}
+        - _guarded: >-
+            {{ [t for t in activity_types if any(t.startswith(g) if g.endswith('.') else t == g for g in guarded_activities)]
+               + [r for r in _refs if any(seg.startswith(p) for seg in r.strip('/').split('/') for p in guarded_ref_prefixes)] }}
+        - problem: >-
+            {{ 'files must hold at least one wfspec (*.yaml)' if not src_files else
+               'more than one wfspec: say which one runs (workflow)' if not workflow and len(src_files) > 1 else
+               'no file has workflow_name ' + str(entry_name) if _entry_path is None else
+               'input must be an object' if input is not None and not isinstance(input, dict) else
+               ('a draft may not use ' + ', '.join(sorted(set(_guarded)))
+                + ' (deploy, schedules, coding agents and the agent harness go through their own tools)') if _guarded else None }}
+
+    - task_name: reject-bad-input
+      raise:
+        if: "{{ problem is not None }}"
+        type: error
+        error_type: AbortError
+        message: "evolve.run_draft: {{ problem }}"
+
+    - task_name: validate
+      activity:
+        type: builtin.wfspec.validate
+        input:
+          files: "{{ src_files }}"
+      output:
+        set:
+          - report: "{{ _ or {} }}"
+
+    - task_name: note-invalid
+      skip_if: "{{ report.get('ok') is True }}"
+      set:
+        - run_error: >-
+            {{ {'code': 'invalid_draft',
+                'message': 'validation failed: ' + json.dumps([{'path': f.get('path'), 'errors': f.get('errors')}
+                                                              for f in (report.get('files') or []) if f.get('errors')])[:1500]} }}
+
+    - task_name: run
+      skip_if: "{{ run_error is not None }}"
+      workflow:
+        contents_yaml: "{{ bundle }}"
+        mode: sync
+        input: "{{ input or {} }}"
+        options:
+          retry_policy: {timeout_sec: "{{ run_timeout_sec }}", max_attempts: 1}
+      output:
+        set:
+          - run_output: "{{ _ }}"
+      on_error:
+        catch: true
+        do:
+          set:
+            - run_error: "{{ {'code': str(_.get('error_type') or 'run_failed'), 'message': str(_.get('error_message') or _)[:1500]} }}"

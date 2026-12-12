@@ -59,7 +59,7 @@ test_cases:
     input: {mode: save, agent_id: ops, scope: user, key: "mem:fact:old", item: {kind: fact, slug: old, title: t}}
     mocks:
       - {step_name: authorize-write, _: *allow}
-      - {step_name: read-current, _: *retired}
+      - {step_name: read-current, _: {value: *retired, version: 1}}
       - {step_name: write-item, _: "{{ 1 / 0 }}"}
     expect:
       assert:
@@ -116,17 +116,52 @@ test_cases:
     input: {mode: add_evidence, agent_id: ops, scope: user, key: "mem:lesson:retry-timeout", evidence: [{session_id: s1, turn: 2}, {session_id: s2, turn: 5, source: curated}]}
     mocks:
       - {step_name: authorize-write, _: *allow}
-      - {step_name: read-current, _: *lesson}
+      - {step_name: read-current, _: {value: *lesson, version: 1}}
       - {step_name: write-item, _: null}
     expect:
       assert:
         - "{{ [(e['session_id'], e['turn']) for e in data['item']['evidence']] == [('s1', 2), ('s2', 5)] and data['item']['status'] == 'active' }}"
 
+  # ── compare-and-set (P15) ───────────────────────────────────────────────
+  # The first read sees no item; a concurrent writer (the curator) creates it before our write,
+  # so the write conflicts. The retry re-reads, re-plans as an update and keeps both evidence
+  # entries.
+  - id: a-conflicting-write-is-re-read-and-merged
+    input: {mode: save, agent_id: ops, scope: user, key: "mem:lesson:retry-timeout", item: {kind: lesson, slug: retry-timeout, title: "Retry timeout", evidence: [{session_id: s9, turn: 1}]}}
+    mocks:
+      - {step_name: authorize-write, _: *allow}
+      - step_name: read-current
+        _: >-
+          {{ {'value': None, 'version': 0} if cas_attempt == 0 else
+             {'value': {'schema_version': 1, 'key': 'mem:lesson:retry-timeout', 'kind': 'lesson', 'slug': 'retry-timeout',
+                        'scope': 'user', 'title': 'Retry timeout', 'status': 'active', 'created_at': '2026-10-01T10:00:00',
+                        'evidence': [{'session_id': 's1', 'turn': 2, 'ts': '2026-10-01T10:00:00'}]},
+              'version': 1} }}
+      - {step_name: count-scope-keys, _: []}
+      - step_name: write-item
+        _: "{{ {'ok': False, 'code': 'conflict', 'version': 1} if cas_attempt == 0 else {'ok': True, 'version': 2} }}"
+    expect:
+      assert:
+        - "{{ ok == True and data['created'] == False }}"
+        - "{{ [(e['session_id'], e['turn']) for e in data['item']['evidence']] == [('s1', 2), ('s9', 1)] }}"
+        - "{{ data['item']['created_at'] == '2026-10-01T10:00:00' }}"
+
+  - id: a-write-that-keeps-conflicting-is-a-retryable-error
+    input: {mode: add_evidence, agent_id: ops, scope: user, key: "mem:lesson:retry-timeout", evidence: [{session_id: s2, turn: 5}]}
+    mocks:
+      - {step_name: authorize-write, _: *allow}
+      - {step_name: read-current, _: {value: *lesson, version: 1}}
+      - {step_name: write-item, _: {ok: false, code: conflict, version: 2}}
+      - {step_name: write-pool-row, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'conflict' and error['retryable'] == True and data is None }}"
+
   - id: evidence-keeps-the-newest-ten
     input: {mode: add_evidence, agent_id: ops, scope: user, key: "mem:lesson:retry-timeout", evidence: [{session_id: s0, turn: 1}, {session_id: s1, turn: 1}, {session_id: s2, turn: 1}, {session_id: s3, turn: 1}, {session_id: s4, turn: 1}, {session_id: s5, turn: 1}, {session_id: s6, turn: 1}, {session_id: s7, turn: 1}, {session_id: s8, turn: 1}, {session_id: s9, turn: 1}, {session_id: s10, turn: 1}, {session_id: s11, turn: 1}]}
     mocks:
       - {step_name: authorize-write, _: *allow}
-      - {step_name: read-current, _: *lesson}
+      - {step_name: read-current, _: {value: *lesson, version: 1}}
       - {step_name: write-item, _: null}
     expect:
       assert:
@@ -136,7 +171,7 @@ test_cases:
     input: {mode: retire, agent_id: ops, scope: user, key: "mem:lesson:retry-timeout", reason: forget}
     mocks:
       - {step_name: authorize-write, _: *allow}
-      - {step_name: read-current, _: *lesson}
+      - {step_name: read-current, _: {value: *lesson, version: 1}}
       - {step_name: write-item, _: null}
       # A retired lesson leaves the promotion pool, even with promotion off.
       - {step_name: delete-pool-row, _: "{{ None if pool_ns == 'agent.ops.memory-pool' else 1 / 0 }}"}
@@ -148,7 +183,7 @@ test_cases:
     input: {mode: retire, agent_id: ops, scope: user, key: "mem:fact:old"}
     mocks:
       - {step_name: authorize-write, _: *allow}
-      - {step_name: read-current, _: *retired}
+      - {step_name: read-current, _: {value: *retired, version: 1}}
       - {step_name: write-item, _: "{{ 1 / 0 }}"}
     expect:
       assert:
@@ -158,7 +193,7 @@ test_cases:
     input: {mode: resolve_conflict, agent_id: ops, scope: user, key: "mem:fact:deploy-tool", to: active}
     mocks:
       - {step_name: authorize-write, _: *allow}
-      - {step_name: read-current, _: *conflicted}
+      - {step_name: read-current, _: {value: *conflicted, version: 1}}
       - {step_name: write-item, _: null}
     expect:
       assert:
@@ -168,7 +203,7 @@ test_cases:
     input: {mode: resolve_conflict, agent_id: ops, scope: user, key: "mem:lesson:retry-timeout", to: retired}
     mocks:
       - {step_name: authorize-write, _: *allow}
-      - {step_name: read-current, _: *lesson}
+      - {step_name: read-current, _: {value: *lesson, version: 1}}
     expect:
       assert:
         - "{{ error['code'] == 'invalid_state' }}"
@@ -177,7 +212,7 @@ test_cases:
     input: {mode: feedback, agent_id: ops, scope: user, key: "mem:lesson:retry-timeout", delta: 2}
     mocks:
       - {step_name: authorize-write, _: *allow}
-      - {step_name: read-current, _: *lesson}
+      - {step_name: read-current, _: {value: *lesson, version: 1}}
       - {step_name: write-item, _: null}
     expect:
       assert:
@@ -188,7 +223,7 @@ test_cases:
     input: {mode: feedback, agent_id: ops, scope: user, key: "mem:lesson:retry-timeout", delta: 0.5}
     mocks:
       - {step_name: authorize-write, _: *allow}
-      - {step_name: read-current, _: *lesson}
+      - {step_name: read-current, _: {value: *lesson, version: 1}}
       - {step_name: write-item, _: null}
     expect:
       assert:
@@ -198,7 +233,7 @@ test_cases:
     input: {mode: feedback, agent_id: ops, scope: user, key: "mem:lesson:retry-timeout", delta: 0}
     mocks:
       - {step_name: authorize-write, _: *allow}
-      - {step_name: read-current, _: *lesson}
+      - {step_name: read-current, _: {value: *lesson, version: 1}}
       - {step_name: write-item, _: "{{ 1 / 0 }}"}
     expect:
       assert:
@@ -344,7 +379,7 @@ test_cases:
     input: {mode: save, agent_id: ops, scope: user, promotion_pool: true, key: "mem:fact:deploy-tool", item: {kind: fact, slug: deploy-tool, title: t, status: conflicted}}
     mocks:
       - {step_name: authorize-write, _: *allow}
-      - {step_name: read-current, _: *conflicted}
+      - {step_name: read-current, _: {value: *conflicted, version: 1}}
       - {step_name: write-item, _: null}
       - {step_name: write-pool-row, _: "{{ 1 / 0 }}"}
       - {step_name: delete-pool-row, _: null}

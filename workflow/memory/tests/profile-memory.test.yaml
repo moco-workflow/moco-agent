@@ -20,7 +20,7 @@ test_cases:
         - status: ok
         - answer: "Got it, I will remember: I prefer helm over kubectl"
       assert:
-        - "{{ usage['classifier_calls'] == 1 and usage['llm_calls'] == 0 }}"
+        - "{{ usage['decision_calls'] == 1 and usage['llm_calls'] == 0 }}"
 
   - id: remembering-a-known-fact-says-so
     input: {agent_id: moco, query: "remember: the staging cluster is in eu-west", config: *cfg, session_id: s1}

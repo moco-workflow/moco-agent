@@ -7,7 +7,7 @@
 #   ──────────────────────────────── ───────────────────────────────────────────
 #   summary, exchanges, max_words    {kind: chat, messages, response_format, schema}
 #
-# Decision role. conversation-compactor (detached) calls it with the current
+# Utility role. conversation-compactor (detached) calls it with the current
 # summary and the exchanges that fall out of `recent`; the reply is the NEW summary
 # as plain text, which the compactor sends back in its `compacted` event. Both
 # inputs are conversation content, so both are fenced as data.

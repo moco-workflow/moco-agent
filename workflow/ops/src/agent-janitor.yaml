@@ -17,8 +17,8 @@
 # are GLOBAL counters, `usage_day:<day>:<uid>` in `agent.<aid>.usage`, written by each
 # user's session (agent-session) -- this job reads no user's namespace.
 #
-# NO LONGER HERE (F50 closed: nobody can address another user's namespace). Each is
-# done as the user, lazily:
+# PER-USER HYGIENE is not here: no workflow can address another user's namespace, so
+# each part runs as the user, lazily:
 #   reaping dead sessions, expiring their pending actions, retention, memory caps and
 #   decay   → session-housekeep (spawned by agent-session at every idle stop)
 #   stuck jobs → job-manager reconcile (the session's init)
@@ -70,9 +70,7 @@ main:
       loop:
         in: "{{ agent_ids }}"
         foreach: janitor_aid
-        # Sequential (F52): parallel iterations whose inline child starts the same
-        # sync grandchild (agent-registry's package-catalog) collide on its workflow id.
-        execute_mode: sequential
+        execute_mode: parallel
         do:
           task_name: resolve-agent-config
           workflow:

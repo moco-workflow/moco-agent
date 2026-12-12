@@ -17,7 +17,7 @@ context:
   definition:
     agent_id: ops-assistant
     display_name: Ops Assistant
-    harness: ">=0.3 <3.0"
+    harness: ">=0.20 <3.0"
     persona_prompt: persona.ops
     models:
       inference:
@@ -25,7 +25,7 @@ context:
         model:
         base_url:
         apikey_secret_key: MY_LLM_TOKEN
-    router: {default_profile: chat, classifier: true, slash: {/tools: react, /chat: chat}}
+    router: {default_profile: chat, decision: true, slash: {/tools: react, /chat: chat}}
     profiles: [chat, react]
     toolsets: [k8s-readonly]
     tools:

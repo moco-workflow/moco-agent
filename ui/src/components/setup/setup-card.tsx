@@ -6,8 +6,8 @@ import { SetupActions } from './setup-actions';
 
 const ROLE_LABELS: Record<string, { label: string; what: string }> = {
   inference: { label: 'Answer model', what: 'writes every answer' },
-  decision: { label: 'Decision model', what: 'small structured calls' },
-  classifier: { label: 'Classifier', what: 'routing, screening, memory (System One)' },
+  utility: { label: 'Utility model', what: 'rewrites, summaries, titles, memory notes' },
+  decision: { label: 'Decision model', what: 'routing, screening, memory (System One)' },
   embedding: { label: 'Embedding model', what: 'indexes and searches knowledge' },
 };
 
@@ -31,7 +31,7 @@ export function SetupCard({ compact = false }: { compact?: boolean }) {
 
   const entries = Object.entries(readiness.roles) as [string, RoleReadiness][];
   const shown = compact
-    ? entries.filter(([, r]) => r.status === 'missing' || r.reason === 'classifier_unset' || (!readiness.ready && r.status === 'unknown'))
+    ? entries.filter(([, r]) => r.status === 'missing' || r.reason === 'decision_unset' || (!readiness.ready && r.status === 'unknown'))
     : entries;
   if (compact && readiness.ready) return null;
   if (shown.length === 0) return null;
@@ -52,7 +52,7 @@ export function SetupCard({ compact = false }: { compact?: boolean }) {
         {shown.map(([role, r]) => {
           const style = STATUS_STYLE[r.status] ?? STATUS_STYLE.unknown;
           const meta = ROLE_LABELS[role] ?? { label: role, what: '' };
-          const needsAction = r.status === 'missing' || r.status === 'unknown' || r.reason === 'classifier_unset';
+          const needsAction = r.status === 'missing' || r.status === 'unknown' || r.reason === 'decision_unset';
           return (
             <li key={role} className="text-xs" data-role={role} data-status={r.status}>
               <div className="flex items-center gap-2">

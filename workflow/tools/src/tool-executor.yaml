@@ -30,7 +30,7 @@
 #                args_hash -- the hash of THESE arguments, so an approval can never be
 #                replayed for changed ones → else needs_approval with `pending`
 #   ask_user     the built-in → needs_input; the loop opens a user_input action
-#   platform     moco-platform (§6.9.13): moco_search / moco_describe answer from
+#   platform     moco-platform (§6.9.13): moco_search / moco_describe / moco_assess answer from
 #                tool-platform; moco_run_activity / moco_run_workflow resolve their target
 #                BEFORE authorise (tool-platform resolve), take the strictest permission of
 #                the meta-tool, the target's side effects and tools.overrides['<kind>:<name>'],
@@ -547,9 +547,10 @@ main:
           kind: "{{ args.get('kind') or 'any' }}"
           limit: "{{ args.get('limit') }}"
           name: "{{ args.get('name') }}"
+          steps: "{{ args.get('steps') or [] }}"
       output:
         set:
-          # A search answers with its plain-text rendering (tool-platform render-search-text).
+          # A search (and an assess) answers with its plain-text rendering (tool-platform).
           - raw_result: "{{ ((_ or {}).get('data') or {}).get('text') or (_ or {}).get('data') }}"
           - verdict: >-
               {{ None if (_ or {}).get('ok') else

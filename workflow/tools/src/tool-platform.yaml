@@ -12,9 +12,12 @@
 #                                                    needs_approval, input_schema}
 #   resolve   config, tool, args                   {target, kind, side_effects, force_approve,
 #                                                    binding, input}
+#   assess    config, steps: [{need, candidate,     {verdict, steps: [{need, candidate, status,
+#             optional?}]                            side_effects?, needs_approval?, note}],
+#                                                    gaps, text}
 #
 # The data behind the four `moco-platform` built-ins (tool-catalog): moco_search,
-# moco_describe, moco_run_activity, moco_run_workflow. tool-executor dispatches search and
+# moco_describe, moco_run_activity, moco_run_workflow; and `moco-solve`'s moco_assess. tool-executor dispatches search and
 # describe here, and calls `resolve` for a run call BEFORE authorising it: the target's side
 # effects decide the call's permission (tool-executor takes the strictest of the meta-tool's
 # effective permission, the target's default and a per-target override).
@@ -37,6 +40,13 @@
 #               toolset an admin enables. side effects: the wfspec's header.metadata.tool
 #               declaration (manifest.tools), else `external`.
 #
+# ASSESS (design §6.17.7) checks a plan before the agent acts on it: each step names the
+# activity type or <package>/<workflow_name> it would use (or `expression` for a data step
+# a `set` task does). Per step: ok (reachable), outside_tier (exists, not enabled for this
+# agent: an admin can fix it), missing (not in the catalog / not shared). Verdict, in the
+# builder's vocabulary: FEASIBLE (every step ok), FEASIBLE_WITH_GAPS (every gap is optional
+# or outside_tier), NOT_FEASIBLE (a required step is missing). No model call.
+#
 # `resolve` re-checks everything at call time; it never trusts a search result. Every call
 # runs as the calling user, so platform authorization (deployment targeting, P-3 privileges,
 # activity authz tags) still applies on top.
@@ -49,7 +59,8 @@ header:
   workflow_name: tool-platform
 
 context:
-  valid_modes: ["search", "describe", "resolve"]
+  valid_modes: ["search", "describe", "resolve", "assess"]
+  max_assess_steps: 12
   valid_kinds: ["activity", "workflow", "any"]
   run_tools: {moco_run_activity: activity, moco_run_workflow: workflow}
   ref_pattern: "^[a-z0-9][a-z0-9_.-]{0,63}/[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
@@ -91,6 +102,8 @@ input:
   # resolve
   tool:
   args: {}
+  # assess
+  steps: []
 
 output:
   ok: "{{ ok }}"
@@ -135,14 +148,23 @@ main:
         - want_name: >-
             {{ str(((args or {}).get('activity_type') if target_kind == 'activity' else (args or {}).get('workflow')) or '').strip()
                  if mode == 'resolve' else str(name or '').strip() }}
-        - need_activities: "{{ (mode == 'search' and want_kind in ['activity', 'any']) or target_kind == 'activity' }}"
-        - need_workflows: "{{ (mode == 'search' and want_kind in ['workflow', 'any']) or target_kind == 'workflow' }}"
+        - assess_steps: >-
+            {{ [{'need': str(st.get('need') or '').strip(), 'candidate': str(st.get('candidate') or '').strip(),
+                 'optional': st.get('optional') is True}
+                for st in (steps if isinstance(steps, list) else []) if isinstance(st, dict)] if mode == 'assess' else [] }}
+        - assess_activities: >-
+            {{ sorted(set(st['candidate'] for st in assess_steps
+                          if '/' not in st['candidate'] and re.match(activity_type_pattern, st['candidate']))) }}
+        - need_activities: "{{ (mode == 'search' and want_kind in ['activity', 'any']) or target_kind == 'activity' or bool(assess_activities) }}"
+        - need_workflows: "{{ (mode == 'search' and want_kind in ['workflow', 'any']) or target_kind == 'workflow' or any('/' in st['candidate'] for st in assess_steps) }}"
         - bad_input: >-
             {{ 'tool must be moco_run_activity or moco_run_workflow' if mode == 'resolve' and target_kind is None else
                'name is required' if mode == 'describe' and not want_name else
                'activity_type is required' if mode == 'resolve' and target_kind == 'activity' and not want_name else
                'workflow is required, as <package>/<workflow_name>' if mode == 'resolve' and target_kind == 'workflow' and not want_name else
                'input must be a JSON object' if mode == 'resolve' and not isinstance((args or {}).get('input', {}), dict) else
+               ('steps must be a list of 1..' + str(max_assess_steps) + ' {need, candidate} objects')
+                 if mode == 'assess' and not (isinstance(steps, list) and 0 < len(steps) <= max_assess_steps and len(assess_steps) == len(steps)) else
                None }}
 
     # ── activities: the catalog (no schemas when searching) ─────────────────
@@ -151,8 +173,8 @@ main:
       activity:
         type: builtin.activity.list_manifests
         input:
-          include: "{{ [want_name] if mode != 'search' else None }}"
-          max_schema_chars: "{{ 100 if mode == 'search' else 20000 }}"
+          include: "{{ assess_activities if mode == 'assess' else [want_name] if mode != 'search' else None }}"
+          max_schema_chars: "{{ 100 if mode in ['search', 'assess'] else 20000 }}"
       output:
         set:
           - activities: "{{ [a for a in ((_ or {}).get('activities') or []) if isinstance(a, dict) and a.get('type')] }}"
@@ -281,7 +303,7 @@ main:
     # DESCRIBE / RESOLVE — one target
     # ══════════════════════════════════════════════════════════════════════
     # The model reads TEXT, not a JSON blob: the guard's injection screen scores structured
-    # JSON as instruction-like on the CPU classifier (0.44-0.52 for an empty result), and
+    # JSON as instruction-like on the CPU decision model (0.44-0.52 for an empty result), and
     # replaces it. One line per result, facts only.
     - task_name: render-search-text
       skip_if: "{{ mode != 'search' or not ok }}"
@@ -298,8 +320,45 @@ main:
                      + ', '.join(data['outside_tier']['names'])) if data.get('outside_tier') else '')
                  + ((chr(10) + 'Tier note: ' + data['tier_note']) if data.get('tier_note') else ''))) }}
 
+    # ══════════════════════════════════════════════════════════════════════
+    # ASSESS — a plan's steps against what this agent can reach (header)
+    # ══════════════════════════════════════════════════════════════════════
+    - task_name: mode-assess
+      skip_if: "{{ mode != 'assess' or bad_input is not None }}"
+      set:
+        - _by_name: "{{ {c['name']: c for c in candidates} }}"
+        - _outside_names: "{{ set(o['name'] for o in outside) }}"
+        - _rows: >-
+            {{ [dict(st, status=_status, side_effects=(_c or {}).get('side_effects'),
+                     needs_approval=(bool(_c.get('force_approve')) or _c.get('side_effects') not in ['none', 'read']) if _c else None,
+                     note=('a set task, no activity' if _status == 'expression' else
+                           'reachable' if _status == 'ok' else
+                           'exists, but not enabled for this agent: an agent admin can raise its activity tier' if _status == 'outside_tier' else
+                           'no candidate named: search first' if not st['candidate'] else
+                           ('not shared to all on this stage, and not built by this agent for you' if '/' in st['candidate'] else
+                            'no such activity in the catalog')))
+                for st in assess_steps
+                for _c in [_by_name.get(st['candidate'])]
+                for _status in ['expression' if st['candidate'] == 'expression' else
+                                'ok' if _c else
+                                'outside_tier' if st['candidate'] in _outside_names else 'missing']] }}
+        - _gaps: "{{ [r for r in _rows if r['status'] not in ['ok', 'expression']] }}"
+        - ok: true
+        - data: >-
+            {{ {'verdict': 'FEASIBLE' if not _gaps else
+                           'FEASIBLE_WITH_GAPS' if all(r['optional'] or r['status'] == 'outside_tier' for r in _gaps) else
+                           'NOT_FEASIBLE',
+                'tier': tier, 'steps': _rows, 'gaps': len(_gaps)} }}
+        # Plain text for the model (the injection screen scores JSON as instruction-like).
+        - data: >-
+            {{ dict(data, text=('VERDICT: ' + data['verdict'] + ' (activity tier ' + tier + ')'
+                 + ''.join(chr(10) + '- ' + (r['need'] or '(no need given)') + ' -> ' + (r['candidate'] or '?') + ': ' + r['status']
+                           + (' [side effects ' + str(r['side_effects']) + ('; needs approval' if r['needs_approval'] else '') + ']' if r['side_effects'] else '')
+                           + ('; optional' if r['optional'] else '') + ' -- ' + r['note']
+                           for r in data['steps']))) }}
+
     - task_name: find-target
-      skip_if: "{{ mode == 'search' or bad_input is not None }}"
+      skip_if: "{{ mode in ['search', 'assess'] or bad_input is not None }}"
       set:
         - matched: "{{ [c for c in candidates if c['name'] == want_name and c['kind'] == target_kind] }}"
         - described: "{{ matched[0] if matched else {} }}"

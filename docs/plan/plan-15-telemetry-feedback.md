@@ -11,7 +11,7 @@ stable. Here is where each piece went:
 | `decided_by` / hook-failure counters | part of the same usage record | plan-14 step 14 |
 | `feedback submit` | `session-store submit_feedback` → `memory feedback` / `memory record` | plan-14 step 23 |
 | `feedback implicit` | recorded by the session in `finalizing`; changes memory only when `decisions.feedback.implicit_enabled` | plan-14 step 23 |
-| `usage report` | `agent-admin usage_report` over `meta.usage`, with the degraded-classifier flag | [plan-16](plan-16-interface-layer.md) |
+| `usage report` | `agent-admin usage_report` over `meta.usage`, with the degraded-decision-model flag | [plan-16](plan-16-interface-layer.md) |
 | cost limits (new in v4) | per-user daily counters checked in `preparing`; agent-wide rollup by the janitor | plan-14 step 22, [plan-17](plan-17-maintenance.md) |
 
 Why it was folded: usage is a merge the session already does, and feedback is one write plus one

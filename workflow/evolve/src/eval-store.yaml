@@ -18,7 +18,8 @@
 # can carry shared feedback exchanges, and runs drive the agent.
 #
 # Rows, GLOBAL namespace `agent.<agent_id>.evolve` (every row carries schema_version):
-#   eval_case:<id>   topic eval-case   {id, kind: answer|decline|chat, q, keywords, why,
+#   eval_case:<id>   topic eval-case   {id, kind: answer|decline|chat|tool|build, q, keywords,
+#                                       route?, statuses? (tool / build: what the turn must do), why,
 #                                       origin: seed|feedback|manual, status, created_at,
 #                                       updated_at, updated_by}
 #   eval_run:<id>    topic eval-run    {run_id, agent_id, started_at, finished_at, summary,
@@ -41,7 +42,8 @@ header:
 context:
   valid_modes: ["list_cases", "save_case", "seed", "set_case_status", "record_run", "list_runs"]
   write_modes: ["save_case", "seed", "set_case_status", "record_run"]
-  valid_kinds: ["answer", "decline", "chat"]
+  valid_kinds: ["answer", "decline", "chat", "tool", "build"]
+  turn_statuses: ["ok", "needs_approval", "async_started", "declined", "clarify"]
   valid_origins: ["seed", "feedback", "manual"]
   status_transitions:
     active: ["disabled"]
@@ -181,12 +183,17 @@ main:
                'kind must be one of ' + ', '.join(valid_kinds) if _c.get('kind') not in valid_kinds else
                'q (the question) is required' if not str(_c.get('q') or '').strip() else
                'origin must be one of ' + ', '.join(valid_origins) if _origin not in valid_origins else
-               'an answer case needs keywords' if _c.get('kind') == 'answer' and not _kw else None }}
+               'an answer case needs keywords' if _c.get('kind') == 'answer' and not _kw else
+               'statuses must be some of ' + ', '.join(turn_statuses)
+                 if any(x not in turn_statuses for x in (_c.get('statuses') or [])) else
+               'a tool case needs a route, statuses or keywords'
+                 if _c.get('kind') == 'tool' and not (_c.get('route') or _c.get('statuses') or _kw) else None }}
         - _now: "{{ now().isoformat() }}"
         - new_row: >-
             {{ None if _problem else
                {'schema_version': schema_version, 'id': _id, 'kind': _c['kind'],
                 'q': str(_c['q']).strip()[:q_chars], 'keywords': _kw,
+                'route': str(_c.get('route') or '')[:40] or None, 'statuses': list(_c.get('statuses') or []),
                 'why': str(_c.get('why') or '')[:why_chars], 'origin': _origin,
                 'status': (current or {}).get('status') or 'active',
                 'created_at': (current or {}).get('created_at') or _now, 'updated_at': _now, 'updated_by': uid} }}
@@ -216,12 +223,15 @@ main:
             {{ [{'schema_version': schema_version, 'id': str(c.get('id')).strip(), 'kind': c.get('kind'),
                  'q': str(c.get('q')).strip()[:q_chars],
                  'keywords': [str(k)[:60] for k in (c.get('keywords') or []) if str(k).strip()][:max_keywords],
+                 'route': str(c.get('route') or '')[:40] or None,
+                 'statuses': [x for x in (c.get('statuses') or []) if x in turn_statuses],
                  'why': str(c.get('why') or '')[:why_chars], 'origin': 'seed', 'status': 'active',
                  'created_at': _now, 'updated_at': _now, 'updated_by': uid}
                 for c in (cases or []) if isinstance(c, dict)
                 and re.match(case_id_pattern, str(c.get('id') or '').strip())
                 and c.get('kind') in valid_kinds and str(c.get('q') or '').strip()
                 and (c.get('kind') != 'answer' or c.get('keywords'))
+                and (c.get('kind') != 'tool' or c.get('route') or c.get('statuses') or c.get('keywords'))
                 and str(c.get('id')).strip() not in _have] }}
 
     - task_name: write-seed-cases

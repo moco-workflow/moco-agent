@@ -210,6 +210,27 @@ test_cases:
         - "{{ ok == True and data['target'] == 'workflow:demo/demo-echo' and data['side_effects'] == 'none' }}"
         - "{{ data['binding']['wfspec']['name'] == 'tool.run-workflow' and data['binding']['wfspec']['workflow'] == {'ref': 'demo/demo-echo'} }}"
 
+  # F82: an agent's builds are ax-<agent_id>-<name>; an agent-* name would be hidden.
+  - id: an-own-ax-build-resolves
+    input: {mode: resolve, agent_id: ops, tool: moco_run_workflow, args: {workflow: ax-ops-weather/ax-ops-weather, input: {}}, config: {}}
+    mocks:
+      - {step_name: list-shared, _: []}
+      - {step_name: list-own, _: [{deployment_id: d10, namespace: team, wfspec_name: ax-ops-weather, package_id: "ax-ops-weather:0.1.0", version_major: 0, version_minor: 1, version_patch: 0, manifest: {description: "Weather lookup", origin: {agent_id: ops}, workflows: [{workflow_name: ax-ops-weather}]}},
+                                 {deployment_id: d11, namespace: team, wfspec_name: agent-ops-x-weather, package_id: "agent-ops-x-weather:0.1.0", version_major: 0, version_minor: 1, version_patch: 0, manifest: {description: "Weather lookup", origin: {agent_id: ops}, workflows: [{workflow_name: agent-ops-x-weather}]}}]}
+    expect:
+      assert:
+        - "{{ ok == True and data['target'] == 'workflow:ax-ops-weather/ax-ops-weather' }}"
+        - "{{ data['binding']['wfspec']['workflow'] == {'ref': 'ax-ops-weather/ax-ops-weather'} }}"
+
+  - id: an-agent-named-own-build-stays-hidden
+    input: {mode: resolve, agent_id: ops, tool: moco_run_workflow, args: {workflow: agent-ops-x-weather/agent-ops-x-weather, input: {}}, config: {}}
+    mocks:
+      - {step_name: list-shared, _: []}
+      - {step_name: list-own, _: [{deployment_id: d11, namespace: team, wfspec_name: agent-ops-x-weather, package_id: "agent-ops-x-weather:0.1.0", version_major: 0, version_minor: 1, version_patch: 0, manifest: {description: "Weather lookup", origin: {agent_id: ops}, workflows: [{workflow_name: agent-ops-x-weather}]}}]}
+    expect:
+      assert:
+        - "{{ ok == False }}"
+
   - id: resolve-refuses-harness-evolve-and-unshared-workflows
     input: {mode: resolve, agent_id: ops, tool: moco_run_workflow, args: {workflow: moco-evolve/evolve.publish, input: {}}, config: {}}
     mocks:
@@ -233,3 +254,50 @@ test_cases:
     expect:
       assert:
         - "{{ ok == False and error['code'] == 'invalid_input' }}"
+
+  # ── assess (design §6.17.7): a plan's steps against what this agent can reach ──
+  - id: assess-a-plan-whose-steps-all-resolve-is-feasible
+    input: {mode: assess, agent_id: ops, config: {}, steps: [{need: "fetch the page", candidate: http.request}, {need: "pick the title", candidate: expression}, {need: "echo it", candidate: demo/demo-echo}]}
+    mocks:
+      - {step_name: list-activities, _: *activities}
+      - {step_name: list-shared, _: *shared}
+      - {step_name: list-own, _: []}
+    expect:
+      assert:
+        - "{{ ok == True and data['verdict'] == 'FEASIBLE' and data['gaps'] == 0 }}"
+        - "{{ [s['status'] for s in data['steps']] == ['ok', 'expression', 'ok'] }}"
+        - "{{ data['steps'][0]['needs_approval'] == True and data['steps'][2]['side_effects'] == 'none' }}"
+        - "{{ data['text'].startswith('VERDICT: FEASIBLE') and '{' not in data['text'] }}"
+
+  - id: assess-an-outside-tier-step-is-feasible-with-gaps
+    input: {mode: assess, agent_id: ops, config: {}, steps: [{need: "read the object", candidate: s3.get_object}, {need: "post it", candidate: http.request}]}
+    mocks:
+      - {step_name: list-activities, _: *activities}
+    expect:
+      assert:
+        - "{{ ok == True and data['verdict'] == 'FEASIBLE_WITH_GAPS' and data['steps'][0]['status'] == 'outside_tier' }}"
+        - "{{ 'admin' in data['steps'][0]['note'] }}"
+
+  - id: assess-a-missing-required-step-is-not-feasible
+    input: {mode: assess, agent_id: ops, config: {}, steps: [{need: "post to slack", candidate: slack.post_message}, {need: "fetch", candidate: http.request}]}
+    mocks:
+      - {step_name: list-activities, _: *activities}
+    expect:
+      assert:
+        - "{{ ok == True and data['verdict'] == 'NOT_FEASIBLE' and data['steps'][0]['status'] == 'missing' and 'catalog' in data['steps'][0]['note'] }}"
+
+  - id: assess-an-optional-missing-step-leaves-gaps
+    input: {mode: assess, agent_id: ops, config: {}, steps: [{need: "post to slack", candidate: slack.post_message, optional: true}, {need: "fetch", candidate: http.request}]}
+    mocks:
+      - {step_name: list-activities, _: *activities}
+    expect:
+      assert:
+        - "{{ data['verdict'] == 'FEASIBLE_WITH_GAPS' }}"
+
+  - id: assess-needs-steps
+    input: {mode: assess, agent_id: ops, config: {}, steps: []}
+    mocks:
+      - {step_name: list-activities, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'invalid_input' and 'steps' in error['message'] }}"

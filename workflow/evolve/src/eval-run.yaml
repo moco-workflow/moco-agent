@@ -22,7 +22,12 @@
 # 3. Rule scores, the same as scripts/answer-eval.sh: an answer case is ok when it
 #    cites a source and covers at least half its keywords; a decline case when the
 #    turn is declined or the answer says the docs do not cover it; a chat case when
-#    it cites nothing.
+#    it cites nothing. A TOOL case (plan-20 G6) checks what the turn DID: its route,
+#    its status (`needs_approval` = it reached a tool that asks, which an eval session
+#    never auto-approves), and at least half its keywords in the answer plus the pending
+#    action's summary (which names the tool and its arguments). A BUILD case: the turn
+#    routed to `builder` and started a job (the job then waits at plan_review: an eval
+#    session has no yolo, so a build case costs one planning run).
 # 4. The judge (`evolution.eval.judge`): qset.eval.judge through decide_many, one
 #    request per answered case (not error / busy turns; F44), fallback none -- a score is a System One decision or
 #    nothing. Reported beside the rule result; it does not change `ok`.
@@ -203,9 +208,16 @@ main:
                      'answer': ans[:answer_keep_chars], 'sources': len(srcs), 'keyword_coverage': kw,
                      'ok': (bool(srcs) and kw is not None and kw >= 0.5) if c.get('kind') == 'answer' else
                            (status == 'declined' or bool(re.search(decline_pattern, ans, re.I))) if c.get('kind') == 'decline' else
+                           (status not in ['error', 'busy']
+                            and (not c.get('route') or t.get('route') == c.get('route'))
+                            and (not c.get('statuses') or status in c.get('statuses'))
+                            and (kw is None or kw >= 0.5)) if c.get('kind') == 'tool' else
+                           (t.get('route') == (c.get('route') or 'builder') and status in (c.get('statuses') or ['async_started'])) if c.get('kind') == 'build' else
                            (not srcs and status not in ['error', 'busy'])})
-                  (round(len([k for k in (c.get('keywords') or []) if str(k).lower() in ans.lower()])
-                         / max(1, len(c.get('keywords') or [])), 2) if c.get('kind') == 'answer' else None))
+                  (round(len([k for k in (c.get('keywords') or [])
+                              if str(k).lower() in (ans + ' ' + str((t.get('pending_action') or {}).get('summary') or '')).lower()])
+                         / max(1, len(c.get('keywords') or [])), 2)
+                   if c.get('kind') == 'answer' or (c.get('kind') == 'tool' and c.get('keywords')) else None))
                  (str(t.get('answer') or ''),
                   [s for s in (t.get('sources') or []) if s],
                   str(t.get('status') or 'error')))

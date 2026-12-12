@@ -1,7 +1,7 @@
 import { matchCatalog, type ProviderKind } from './catalog';
 import type { CatalogProvider } from '@/types/admin';
 
-export type ModelRoleName = 'inference' | 'decision' | 'classifier' | 'embedding';
+export type ModelRoleName = 'inference' | 'utility' | 'decision' | 'embedding';
 
 export interface ModelRoleMeta {
   role: ModelRoleName;
@@ -11,7 +11,7 @@ export interface ModelRoleMeta {
   key: 'model' | 'model_name';
   label: string;
   hint: string;
-  /** The decision role needs json_mode (agent-config refuses it otherwise). */
+  /** The utility role needs json_mode (agent-config refuses it otherwise). */
   requireJson?: boolean;
 }
 
@@ -25,18 +25,18 @@ export const MODEL_ROLES: ModelRoleMeta[] = [
     hint: 'Writes the answers (the inference role).',
   },
   {
-    role: 'decision',
+    role: 'utility',
     kind: 'inference',
     key: 'model',
-    label: 'Decision model',
+    label: 'Utility model',
     hint: 'Rewrites, titles and summaries. Unset, it is the answer model with a low token limit.',
     requireJson: true,
   },
   {
-    role: 'classifier',
-    kind: 'classifier',
+    role: 'decision',
+    kind: 'decision',
     key: 'model',
-    label: 'Classifier',
+    label: 'Decision model',
     hint: 'System One: routing, guard and grounding decisions.',
   },
   {

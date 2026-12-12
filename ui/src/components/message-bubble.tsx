@@ -54,6 +54,7 @@ export function MessageBubble({ message, onRespond, onRate, onRetry }: MessageBu
           <MessageActions
             route={message.route}
             status={message.status}
+            pendingKind={message.pendingKind}
             workflowId={message.workflowId}
             onRate={onRate && message.turn !== undefined && RATABLE.has(message.status ?? '') && !message.setup ? onRate : undefined}
             feedback={message.feedback}

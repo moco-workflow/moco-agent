@@ -197,9 +197,7 @@ main:
           loop:
             in: "{{ agent_ids }}"
             foreach: stats_aid
-            # Sequential (F52): parallel iterations whose inline child starts the same
-            # sync grandchild (agent-registry's package-catalog) collide on its workflow id.
-            execute_mode: sequential
+            execute_mode: parallel
             do:
               task_name: resolve-agent-config
               workflow:

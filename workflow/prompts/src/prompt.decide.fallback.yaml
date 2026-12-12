@@ -7,7 +7,7 @@
 #   ─────────── ─────────────────────────────────────────────────────────────────
 #   qset        {kind: chat, messages, response_format: json_object, schema}
 #
-# Decision role. `decide` uses it when System One is disabled or down
+# Utility role. `decide` uses it when System One is disabled or down
 # (`fallback: llm`): the SAME rendered qset ({state, questions, keymap}) is turned
 # into a JSON task whose answer has System One's shape, so decide's caller cannot
 # tell the backends apart:

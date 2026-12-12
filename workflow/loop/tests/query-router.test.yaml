@@ -73,7 +73,7 @@ test_cases:
         - decided_by: system_one
         - rewritten_query: "/claude write me a poem"
 
-  - id: one-available-profile-needs-no-classifier
+  - id: one-available-profile-needs-no-decision-model
     input: {message: "hello", available: [{name: chat, route_description: "x", requires: {}}], catalog: [], config: *config}
     mocks:
       - {step_name: classify-message, _: *sentinel}
@@ -82,8 +82,8 @@ test_cases:
         - route: chat
         - decided_by: only_profile
 
-  - id: classifier-off-means-the-default-profile
-    input: {message: "how do retries work?", available: *available, catalog: *catalog, config: {router: {default_profile: chat, classifier: false}}}
+  - id: decision-model-off-means-the-default-profile
+    input: {message: "how do retries work?", available: *available, catalog: *catalog, config: {router: {default_profile: chat, decision: false}}}
     mocks:
       - {step_name: classify-message, _: *sentinel}
     expect:
@@ -167,6 +167,41 @@ test_cases:
     expect:
       output:
         - route: rag
+
+  # The approval prompt's own words never reach the decision model (pending_words).
+  - id: a-bare-yes-with-a-pending-action-is-an-approval-without-the-decision-model
+    input: {message: "Yes.", pending_action: {id: pa-1, kind: tool_call, summary: "restart"}, available: *available, catalog: *catalog, config: *config}
+    mocks:
+      - {step_name: classify-message, _: *sentinel}
+    expect:
+      output:
+        - route: pending_reply
+        - pending_reply: {decision: approve, feedback: "Yes."}
+        - decided_by: fast_path
+
+  - id: yes-for-this-session-and-no-are-fast-too
+    input: {message: "yes for this session", pending_action: {id: pa-1, kind: tool_call, summary: "restart"}, available: *available, catalog: *catalog, config: *config}
+    mocks:
+      - {step_name: classify-message, _: *sentinel}
+    expect:
+      output:
+        - pending_reply: {decision: approve_session, feedback: "yes for this session"}
+
+  - id: a-bare-no-is-a-rejection
+    input: {message: "no", pending_action: {id: pa-1, kind: plan_review, summary: "the plan"}, available: *available, catalog: *catalog, config: *config}
+    mocks:
+      - {step_name: classify-message, _: *sentinel}
+    expect:
+      output:
+        - pending_reply: {decision: reject, feedback: "no"}
+
+  - id: a-bare-yes-without-a-pending-action-is-classified
+    input: {message: "yes", available: *available, catalog: *catalog, config: *config}
+    mocks:
+      - {step_name: classify-message, _: {ok: true, data: {choices: {route: chat}, nouls: {}, scores: {}, confidence: {route: 0.9}, probabilities: {}, decided_by: system_one}}}
+    expect:
+      output:
+        - route: chat
 
   - id: a-pending-label-with-a-pending-action-is-a-pending-reply
     input: {message: "yes, go ahead", pending_action: {id: pa-1, summary: "restart"}, available: *available, catalog: *catalog, config: *config}

@@ -15,8 +15,8 @@
 #
 #   role        status (reason)
 #   inference   missing (no_secret_name | secret_missing) | unknown (env_default) | ready
-#   decision    inherited (null: the inference model) | as inference
-#   classifier  off (classifier_disabled | classifier_unset) | ready (endpoint |
+#   utility     inherited (null: the inference model) | as inference
+#   decision    off (decision_disabled | decision_unset) | ready (endpoint |
 #               worker_default) | missing (secret_missing)
 #   embedding   only when the agent searches knowledge (rag, knowledge.sources) or
 #               vector recall is on: unknown (env_default) | missing (secret_missing) |
@@ -54,16 +54,16 @@ main:
       set:
         - models: "{{ (config or {}).get('models') or {} }}"
         - inference: "{{ models.get('inference') or {} }}"
-        - decision: "{{ models.get('decision') if isinstance(models.get('decision'), dict) else None }}"
-        - classifier: "{{ models.get('classifier') or {} }}"
+        - utility: "{{ models.get('utility') if isinstance(models.get('utility'), dict) else None }}"
+        - decision: "{{ models.get('decision') or {} }}"
         - embedding: "{{ models.get('embedding') or {} }}"
         - uses_knowledge: >-
             {{ 'rag' in ((config or {}).get('profiles') or [])
                or bool(((config or {}).get('knowledge') or {}).get('sources'))
                or bool(((((config or {}).get('memory') or {}).get('long_term') or {}).get('vector') or {}).get('enabled')) }}
         - secret_names: >-
-            {{ [str(n) for n in [inference.get('apikey_secret_key'), (decision or {}).get('apikey_secret_key'),
-                                 classifier.get('apikey_secret_key'), embedding.get('apikey_secret_key')] if n] }}
+            {{ [str(n) for n in [inference.get('apikey_secret_key'), (utility or {}).get('apikey_secret_key'),
+                                 decision.get('apikey_secret_key'), embedding.get('apikey_secret_key')] if n] }}
 
     # Names only. A list that fails reads as "not found", which errs towards guiding.
     - task_name: list-user-secrets
@@ -90,7 +90,7 @@ main:
 
     - task_name: judge-roles
       set:
-        - cfg_of: "{{ {'inference': inference, 'decision': decision or {}, 'classifier': classifier, 'embedding': embedding} }}"
+        - cfg_of: "{{ {'inference': inference, 'utility': utility or {}, 'decision': decision, 'embedding': embedding} }}"
         - secret_of: >-
             {{ {r: {'name': (c.get('apikey_secret_key') or None),
                     'scope': (('global' if str(c.get('apikey_secret_key')).startswith('global/') else 'user') if c.get('apikey_secret_key') else None),
@@ -103,12 +103,12 @@ main:
                     else ('missing', 'secret_missing') if not secret_of[r]['exists']
                     else ('unknown', 'env_default') if not (cfg_of[r].get('model') and cfg_of[r].get('base_url'))
                     else ('ready', 'configured'))
-                for r in ['inference', 'decision']} }}
-        - classifier_status: >-
-            {{ ('off', 'classifier_disabled') if classifier.get('enabled', True) is False
-               else ('off', 'classifier_unset') if not (classifier.get('base_url') or classifier.get('worker_default') is True)
-               else ('missing', 'secret_missing') if classifier.get('apikey_secret_key') and not secret_of['classifier']['exists']
-               else ('ready', 'endpoint' if classifier.get('base_url') else 'worker_default') }}
+                for r in ['inference', 'utility']} }}
+        - decision_status: >-
+            {{ ('off', 'decision_disabled') if decision.get('enabled', True) is False
+               else ('off', 'decision_unset') if not (decision.get('base_url') or decision.get('worker_default') is True)
+               else ('missing', 'secret_missing') if decision.get('apikey_secret_key') and not secret_of['decision']['exists']
+               else ('ready', 'endpoint' if decision.get('base_url') else 'worker_default') }}
         - embedding_status: >-
             {{ ('off', 'not_used') if not uses_knowledge
                else ('missing', 'secret_missing') if embedding.get('apikey_secret_key') and not secret_of['embedding']['exists']
@@ -116,8 +116,8 @@ main:
                else ('ready', 'configured') }}
         - statuses: >-
             {{ {'inference': list(chat_status['inference']),
-                'decision': ['inherited', 'uses_inference'] if decision is None else list(chat_status['decision']),
-                'classifier': list(classifier_status), 'embedding': list(embedding_status)} }}
+                'utility': ['inherited', 'uses_inference'] if utility is None else list(chat_status['utility']),
+                'decision': list(decision_status), 'embedding': list(embedding_status)} }}
 
     - task_name: shape
       set:
@@ -127,12 +127,12 @@ main:
             secret_missing_global: "An admin needs to store the shared secret {name}."
             env_default: "It uses the worker default model (MOCO_LLM_DEFAULT_BASE_URL, MOCO_LLM_DEFAULT_MODEL_NAME); if answers fail, choose a model and endpoint in Settings."
             env_default_embedding: "It uses the worker default embedding model (MOCO_LLM_DEFAULT_EMBED_MODEL_NAME); if indexing or search fails, choose an embedding model in Settings."
-            classifier_unset: "Without a classifier, routing and checks use simpler fallbacks. Point it at a self-hosted moco-systemone (endpoint), or tick worker default if the worker TYPESAFE_DEFAULT_BASE_URL names one."
-        - model_key: {inference: model, decision: model, classifier: model, embedding: model_name}
+            decision_unset: "Without a decision model, routing and checks use simpler fallbacks. Point it at a self-hosted moco-systemone (endpoint), or tick worker default if the worker TYPESAFE_DEFAULT_BASE_URL names one."
+        - model_key: {inference: model, utility: model, decision: model, embedding: model_name}
         - roles: >-
             {{ {r: {'status': st[0], 'reason': st[1], 'secret': secret_of[r],
                     'fix': {'fields': (['models.' + r + '.' + f for f in [model_key[r], 'base_url', 'apikey_secret_key']]
-                                       if st[0] in ('missing', 'unknown') or st[1] == 'classifier_unset' else []),
+                                       if st[0] in ('missing', 'unknown') or st[1] == 'decision_unset' else []),
                             'secret_name': secret_of[r]['name'] if st[1] == 'secret_missing' else None,
                             'scope': secret_of[r]['scope'] if st[1] == 'secret_missing' else None},
                     'hint': (str(hints.get(st[1] + '_' + str(secret_of[r]['scope']) if st[1] == 'secret_missing'

@@ -80,7 +80,7 @@ export function HealthPanel() {
     ['Setup answers', fmt(all.setup), (all.setup ?? 0) > 0],
     ['Ungrounded', fmt(all.ungrounded), (all.ungrounded ?? 0) > 0],
     ['Unanswered', fmt(all.unanswered), (all.unanswered ?? 0) > 0],
-    ['Classifier fell back', fmt(all.router_default), (all.router_default ?? 0) > 0],
+    ['Decision model fell back', fmt(all.router_default), (all.router_default ?? 0) > 0],
     ['Tool errors', fmt(all.tool_errors), (all.tool_errors ?? 0) > 0],
     ['Up / down (implicit)', `${fmt(fb.up)} / ${fmt(fb.down)} (${fmt(fb.implicit_down)})`, false],
   ];

@@ -1,0 +1,96 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# EVOLVE.REQUEST — file a capability request (design §6.17.6, §6.17.7 rung 4)
+# ================================================================================
+# When the platform cannot do what the user asked (moco_assess NOT_FEASIBLE: no activity,
+# no credential type), the agent files a plain-language request with a draft contract for
+# the missing activity. The same need filed again is a vote (agent-harness-evolve
+# capability-request owns the rows; this tool only resolves the calling agent's config for
+# its access lists and passes the request on). Adding the activity is human work (L3);
+# catalog-watch marks the request delivered when it appears in the catalog.
+# Writes one row in the agent's request store: side effects `write` (tool-registry keeps it
+# there), and the default permission asks.
+# ================================================================================
+
+header:
+  schema_version: 2.0.0
+  workflow_name: evolve.request
+  metadata:
+    tool:
+      name: evolve_request
+      description: >-
+        File a request for a capability the moco platform lacks (an activity or integration
+        that moco_assess reported missing), so an operator can add it. Give a short title, the
+        problem in the user's words, and a draft contract for the missing activity: its type
+        (family.action, e.g. slack.post_message), input fields and side effects. Filing a
+        need that already exists adds your vote.
+      parameters:
+        type: object
+        properties:
+          title: {type: string, description: "A short name for the capability, e.g. 'Post messages to Slack'."}
+          problem: {type: string, description: "What the user wanted to do and why the platform cannot."}
+          activity_type: {type: string, description: "The proposed activity type, family.action."}
+          input_schema: {type: object, description: "Draft JSON schema of the activity input."}
+          side_effects: {type: string, enum: [none, read, write, external], description: "What the activity would do."}
+          user_story: {type: string, description: "One sentence: as a user I want ... so that ..."}
+        required: [title, problem]
+      side_effects: write
+      timeout_sec: 60
+
+input:
+  title: ""
+  problem: ""
+  activity_type:
+  input_schema:
+  side_effects:
+  user_story:
+  caller_agent_id:
+
+context:
+  cfg: {}
+  res: {}
+
+output:
+  ok: "{{ res.get('ok') is True }}"
+  request: "{{ ((res.get('data') or {}).get('request')) }}"
+  created: "{{ ((res.get('data') or {}).get('created')) }}"
+  voted: "{{ ((res.get('data') or {}).get('voted')) }}"
+  error: "{{ res.get('error') }}"
+
+main:
+  tasks:
+    - task_name: reject-no-agent
+      raise:
+        if: "{{ not caller_agent_id }}"
+        type: error
+        error_type: AbortError
+        message: "evolve.request: called outside an agent (no caller_agent_id)"
+
+    - task_name: resolve-config
+      workflow:
+        ref: agent-harness-foundation/agent-config
+        mode: inline
+        input: {mode: resolve, agent_id: "{{ caller_agent_id }}"}
+      output:
+        set:
+          - cfg: "{{ (((_ or {}).get('data') or {}).get('config')) or {} }}"
+
+    - task_name: file
+      workflow:
+        ref: agent-harness-evolve/capability-request
+        mode: inline
+        input:
+          mode: file
+          agent_id: "{{ caller_agent_id }}"
+          config: "{{ cfg }}"
+          request:
+            title: "{{ title }}"
+            problem: "{{ problem }}"
+            activity_type: "{{ activity_type }}"
+            input_schema: "{{ input_schema }}"
+            side_effects: "{{ side_effects }}"
+            user_story: "{{ user_story }}"
+            evidence: "{{ 'filed by ' + str(caller_agent_id) + ' on ' + now().date().isoformat() }}"
+      output:
+        set:
+          - res: "{{ _ or {} }}"

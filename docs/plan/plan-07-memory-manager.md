@@ -142,9 +142,10 @@ All phase 2 unless marked.
 
 ## 8. Risks & open issues
 
-- **Lost updates (P15)**: the curator (detached) and `remember` (in turn) can write the same
-  item. Deterministic keys and additive evidence make the race benign: at worst one evidence
-  entry is lost.
+- ~~**Lost updates (P15)**~~ **Resolved (memory 0.14.0):** the curator (detached) and `remember`
+  (in turn) can write the same item, so `memory-store`'s item modes read, plan and write it by
+  compare-and-set and re-plan on a conflict (3 attempts, then a retryable `code: conflict`).
+  The merge is additive, so both writers' evidence survives.
 - **Recall cost**: listing is cheap (M3: 1000 rows in ~40 ms) but each scored row is a
   `get_state`. The per-kind limit is 50 until M3b says a larger fetch fits the `assembling`
   budget (§12: 5 s cap); `order_by: last_update_time` keeps the 50 the most recent.

@@ -20,7 +20,7 @@
 #   1. gate        qset.memory.gate, decide_many: ONE request per exchange (F44);
 #                  keep worth_remembering ≥ decisions.memory.gate_min_p AND
 #                  (grounded_p ≥ decisions.guard.grounded_min_p OR user_stated ≥ 0.5).
-#                  None kept → stop. The classifier down → nothing kept (fail closed:
+#                  None kept → stop. The decision model down → nothing kept (fail closed:
 #                  never learn on doubt). No chat-model call.
 #   2. pre-match   per kept exchange, ≤ 10 lexical candidates from the user scope
 #                  (word overlap with title + tags); qset.memory.match, decide_many,
@@ -28,7 +28,7 @@
 #                  conflict_<i> nouls about candidate i). same ≥ same_min_p → the
 #                  exchange is a DUPLICATE: add_evidence on that item, and the exchange
 #                  is consumed (it never reaches a chat model).
-#   3. extract     only the exchanges left: prompt.memory.extract (decision role, JSON
+#   3. extract     only the exchanges left: prompt.memory.extract (utility role, JSON
 #                  schema) → ≤ 5 candidates, user scope.
 #   4. verdict     drop a candidate whose normalised title hashes to a forget tombstone;
 #                  a candidate whose key already exists → duplicate (add_evidence); one
@@ -266,7 +266,7 @@ main:
         input:
           mode: render_and_chat
           agent_id: "{{ agent_id }}"
-          role: decision
+          role: utility
           models: "{{ (config or {}).get('models') or {} }}"
           prompt: memory.extract
           resolved_refs: "{{ resolved_refs }}"

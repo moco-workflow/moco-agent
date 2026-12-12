@@ -36,6 +36,8 @@ export interface ChatMessage {
   workflowId?: string;
   /** The action this answer waits on; set on the live answer, inferred on a restored one. */
   pendingAction?: PendingAction | null;
+  /** The kind of action a needs_approval answer opened; kept after it is answered, for the badge. */
+  pendingKind?: string;
   /** The rating given in this browser session (the server keeps it per turn). */
   feedback?: 'up' | 'down';
   /** Set when the turn failed because a model is not set up (F70). */

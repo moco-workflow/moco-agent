@@ -18,8 +18,8 @@
 # the entity holds, so a slow job can never overwrite newer context.
 #
 #   compact  folds the exchanges that just fell out of `recent` into the rolling
-#            summary (prompt.summarize, decision role)
-#   title    a short title from the first exchange (prompt.session.title, decision
+#            summary (prompt.summarize, utility role)
+#   title    a short title from the first exchange (prompt.session.title, utility
 #            role), clamped to 60 chars like the provisional one
 #
 # Failure is quiet: no event, and the entity keeps what it has. A lost compaction
@@ -66,7 +66,7 @@ main:
         input:
           mode: render_and_chat
           agent_id: "{{ agent_id }}"
-          role: decision
+          role: utility
           models: "{{ (config or {}).get('models') or {} }}"
           prompt: "{{ 'summarize' if mode == 'compact' else 'session.title' }}"
           resolved_refs: "{{ resolved_refs }}"

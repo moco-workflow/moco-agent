@@ -1,0 +1,65 @@
+test_type: integration-test
+
+# evolve.compose (design §6.17.7): without files, the guide and a skeleton (no validation);
+# with files, validation plus the draft checks validation cannot make.
+
+wfspec:
+  name: evolve.compose
+
+test_data:
+  good: &good "header:\n  schema_version: 2.0.0\n  workflow_name: fetch-title\ninput:\n  url: https://example.com\noutput: '{{ result }}'\nmain:\n  set:\n    - result: 1\n"
+  no_output: &no_output "header:\n  schema_version: 2.0.0\n  workflow_name: fetch-title\nmain:\n  set:\n    - result: 1\n"
+  kept_ok: &kept_ok "header:\n  schema_version: 2.0.0\n  workflow_name: ax-pa-fetch-title\n  metadata:\n    tool:\n      name: fetch_title\n      description: Fetch a page title.\n      parameters: {type: object, properties: {url: {type: string}}, required: [url]}\n      side_effects: external\ninput:\n  url: https://example.com\noutput: '{{ result }}'\nmain:\n  set:\n    - result: 1\n"
+  kept_bad: &kept_bad "header:\n  schema_version: 2.0.0\n  workflow_name: fetch-title\n  metadata:\n    tool:\n      name: fetch_title\n      parameters: {type: object, properties: {url: {type: string}, lang: {type: string}}}\ninput:\n  url: https://example.com\noutput: '{{ result }}'\nmain:\n  set:\n    - result: 1\n"
+  valid: &valid {ok: true, error_count: 0, warning_count: 0, files: []}
+
+test_cases:
+  - id: without-files-it-returns-the-guide-and-a-named-skeleton
+    input: {name: fetch-title, keep: true, caller_agent_id: pa}
+    mocks:
+      - {step_name: validate, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ mode == 'guide' and 'DSL v2' in guide and 'http.request' in guide and ok == False }}"
+        - "{{ 'workflow_name: ax-pa-fetch-title' in skeleton and chr(123) * 2 + ' url ' + chr(125) * 2 in skeleton }}"
+
+  - id: a-clean-draft-is-ok
+    input: {files: {src/fetch-title.yaml: *good}}
+    mocks:
+      - {step_name: validate, _: *valid}
+    expect:
+      assert:
+        - "{{ mode == 'check' and ok == True and findings == [] and errors == [] and guide is None }}"
+
+  - id: a-draft-without-output-gets-a-finding
+    input: {files: {src/fetch-title.yaml: *no_output}}
+    mocks:
+      - {step_name: validate, _: *valid}
+    expect:
+      assert:
+        - "{{ ok == False and [f['problem'] for f in findings] == ['no top-level output: a run returns nothing'] }}"
+
+  - id: a-kept-draft-with-a-complete-tool-header-is-ok
+    input: {files: {src/ax-pa-fetch-title.yaml: *kept_ok}, keep: true, caller_agent_id: pa}
+    mocks:
+      - {step_name: validate, _: *valid}
+    expect:
+      assert:
+        - "{{ ok == True and findings == [] }}"
+
+  - id: a-kept-draft-needs-the-prefix-a-full-tool-and-declared-inputs
+    input: {files: {src/fetch-title.yaml: *kept_bad}, keep: true, caller_agent_id: pa}
+    mocks:
+      - {step_name: validate, _: *valid}
+    expect:
+      assert:
+        - "{{ ok == False and len(findings) == 3 }}"
+        - "{{ any('description, side_effects' in f['problem'] for f in findings) and any('ax-pa-' in f['problem'] for f in findings) and any('lang' in f['problem'] for f in findings) }}"
+
+  - id: validation-errors-are-reported
+    input: {files: {src/fetch-title.yaml: *good}}
+    mocks:
+      - {step_name: validate, _: {ok: false, error_count: 1, warning_count: 0, files: [{path: src/fetch-title.yaml, errors: ["unknown activity foo.bar"]}]}}
+    expect:
+      assert:
+        - "{{ ok == False and errors == [{'path': 'src/fetch-title.yaml', 'errors': ['unknown activity foo.bar']}] }}"

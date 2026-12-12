@@ -53,7 +53,7 @@ Nothing directly: the old agent had one hard-coded definition. `moco-agent.yaml`
 ## 5. Implementation steps
 
 1. **Definition schema.** Write the §5.2 definition as a validation expression: required keys,
-   `agent_id` regex, enums, `harness` semver range, `router.slash` / `classifier` /
+   `agent_id` regex, enums, `harness` semver range, `router.slash` / `decision` /
    `default_profile` / `custom`, `limits` incl. `cost` and `retire_throwaway_after_idle_sec`,
    `retention`. `validate` returns `{valid, errors: [{path, message}]}`.
 2. **`load`**: fetch `agent.<agent_id>` by name (dev stage locally, §5.6); check `harness`

@@ -1,7 +1,7 @@
 import type { CatalogModel, CatalogProvider } from '@/types/admin';
 
 /** The catalog kinds a model role picks from. */
-export type ProviderKind = 'inference' | 'embedding' | 'classifier';
+export type ProviderKind = 'inference' | 'embedding' | 'decision';
 
 export function providersOfKind(
   providers: CatalogProvider[],

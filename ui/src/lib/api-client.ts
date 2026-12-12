@@ -34,6 +34,17 @@ export const CHAT_EXECUTE_OPTIONS = {
 } as const satisfies ExecuteOptions;
 
 /**
+ * agent-admin always runs as a real workflow too. Its ops reach the session and job
+ * entities (cancel_job, answer_job: an entity start-or-signal) and start detached
+ * children (run_eval, knowledge refresh, memory): a standalone-activity run has no
+ * break-away child client, so an entity start fails ("break_away_child_workflow_client
+ * is required for entity child workflows") and a detached child silently runs inline.
+ */
+export const ADMIN_EXECUTE_OPTIONS = {
+  executeMode: 'workflow',
+} as const satisfies ExecuteOptions;
+
+/**
  * Build-wide default execute options, from VITE_EXECUTE_MODE and
  * VITE_ENABLE_OTEL_TRACE -- mirrors moco-ui/src/lib/api/workflows.ts.
  *

@@ -63,16 +63,18 @@ export function turnsToMessages(turns: SessionTurn[]): ChatMessage[] {
       sources: t.sources ?? [],
       route: t.route ?? null,
       status: t.status,
+      pendingKind: t.pending_kind ?? undefined,
       workflowId: t.workflow_id ?? undefined,
       setup: t.setup ?? null,
     }),
   }));
-  // A conversation that stopped on an approval still waits on it: the transcript keeps
-  // no pending action, so the last answer's status stands in for it (the session itself
-  // says so if the action has expired meanwhile).
+  // A conversation that stopped on an approval or a question still waits on it: the
+  // transcript keeps only the action's kind, so the last answer stands in for it (the
+  // session itself says so if the action has expired meanwhile). Entries from before
+  // pending_kind was stored count as approvals.
   const last = messages[messages.length - 1];
   if (last && last.role === 'agent' && last.status === 'needs_approval') {
-    messages[messages.length - 1] = { ...last, pendingAction: { kind: 'tool_call' } };
+    messages[messages.length - 1] = { ...last, pendingAction: { kind: last.pendingKind || 'tool_call' } };
   }
   return messages;
 }
@@ -192,6 +194,7 @@ export function useChat({ sessionId, onTurnComplete }: UseChatOptions): UseChatR
             status: result.status,
             workflowId: result.workflow_id,
             pendingAction: result.status === 'needs_approval' ? result.pending_action ?? { kind: 'tool_call' } : null,
+            pendingKind: result.status === 'needs_approval' ? result.pending_action?.kind ?? 'tool_call' : undefined,
             setup: result.setup ?? null,
           },
         ]);

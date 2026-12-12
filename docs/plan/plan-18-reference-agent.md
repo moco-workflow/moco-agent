@@ -1,6 +1,6 @@
 # Plan 18 — Reference agent `moco-assistant` (+ minimal second agent `ops-assistant`)
 
-Design: `design.md` Part II (§13–16), §17, §18 (E2E, classifier evaluation), §19 exit criteria.
+Design: `design.md` Part II (§13–16), §17, §18 (E2E, decision model evaluation), §19 exit criteria.
 Overview: [plan-00](plan-00-overview.md).
 
 ## 1. Scope
@@ -11,7 +11,7 @@ to prove nothing reference-specific leaked into the harness:
 - `moco-assistant`: definition, persona, library profiles with overrides, `claude` and `builder`
   custom profiles, `moco-builtin` toolset, `moco-docs` source, `link-check` hook, seed memory.
 - `ops-assistant`: definition + persona + `k8s-readonly` toolset, **no logic wfspecs**.
-- The classifier and **answer** evaluation sets (F31) and the E2E suite.
+- The decision model and **answer** evaluation sets (F31) and the E2E suite.
 - The phase-0 skeleton agent definition (plan-00a).
 
 Out of scope: harness modules (plans 01–17).
@@ -57,13 +57,13 @@ F40, design §17)
 `prompt.persona.ops.yaml`, toolset `k8s-readonly` with `activity`-bound manifests over `k8s.get`
 / `k8s.list` (`credential.mode: service`). Phase 1 variant: a single `chat` profile (the router
 skips classification when only one profile is available), to satisfy "a minimal second agent
-runs with no harness change"; phase 2 adds `react` + tools and the classifier.
+runs with no harness change"; phase 2 adds `react` + tools and the decision model.
 
 `moco-agent/agents/skeleton/` (phase 0, **done**): package `agent-skeleton` with
 `agent.skeleton.yaml` (one `chat` profile, inline `persona_text` until the prompt manager
 exists) and the main `agent-skeleton.yaml`; used by plan-00a.
 
-`moco-agent/eval/`: labelled classifier sets (routing, tool selection, memory gate and match)
+`moco-agent/eval/`: labelled decision model sets (routing, tool selection, memory gate and match)
 and the **answer evaluation set** (questions, reference answers, expected sources, expected
 declines), plus a runner that scores groundedness, citation correctness and correct declines.
 `moco-examples-internal/moco-agent-evaluation/` may already hold usable material; check it
@@ -121,8 +121,8 @@ scenarios as fixtures.
    feedback (revise, at most `max_plan_revisions`). Its own state machine and `build-store` are
    gone: job-entity waits for the review. Files come back through the old `===MOCO-ARTIFACT===`
    envelope into `result.artifacts`.
-9. **Classifier evaluation**: labelled sets; output sets `decisions.*` in harness defaults;
-   re-run when the classifier changes.
+9. **Decision model evaluation**: labelled sets; output sets `decisions.*` in harness defaults;
+   re-run when the decision model changes.
 10. **E2E** (deployed, real Temporal), for moco-assistant **and** ops-assistant: rag → follow-up
     pronoun → tool approval → resume → retire → resume → episode recall → async job completion
     after retire. Assert on persisted rows, not transcripts.
@@ -148,7 +148,7 @@ scenarios as fixtures.
   `k8s_get_secret` needs approval. Since then: 5 (`subagent.claude` + the claude bridge,
   `claude-capabilities`), 6 (moco-assistant 1.4.0: react over harness-builtin, memory, claude,
   the link-check hook; seed memory via `memory.<agent_id>` data). Not verified live: claude and
-  the memory profile need a working chat-model token. Open: 9 (classifier evaluation).
+  the memory profile need a working chat-model token. Open: 9 (decision model evaluation).
 - **Phase 3**: step 8, full E2E (10).
 
 ## 8. Risks & open issues
@@ -160,7 +160,7 @@ scenarios as fixtures.
 - §20 Q10 (UI) determines how long compatibility fields stay.
 - Parity is judged on the old test scenarios; any intentional behaviour change (e.g. gated
   memory instead of per-turn notes) must be listed in the package README.
-- **Phase 4 (plan-19):** the builder becomes `evolve.build`: validate/test tools during implement (F75), `VERDICT: infeasible` files a capability request, `plan_review` skipped when the admin sets the tool to `auto`. The step-9 classifier eval becomes the evolver's first harness-tuning input (F63). A dedicated evolver agent, `agents/moco-evolver/`, joins moco-assistant and ops-assistant.
+- **Phase 4 (plan-19):** the builder becomes `evolve.build`: validate/test tools during implement (F75), `VERDICT: infeasible` files a capability request, `plan_review` skipped when the admin sets the tool to `auto`. The step-9 decision model eval becomes the evolver's first harness-tuning input (F63). A dedicated evolver agent, `agents/moco-evolver/`, joins moco-assistant and ops-assistant.
 
 ## 9. Done when
 

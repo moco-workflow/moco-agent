@@ -27,15 +27,15 @@
 #   agent    everything except agent_id, harness and access.namespace_admins (the
 #            definition's: an agent-tier save could lock the namespace admins out);
 #            admin only (access, scope agent)
-#   user     per model role (inference, decision, classifier, embedding): provider,
+#   user     per model role (inference, utility, decision, embedding): provider,
 #            model (`model`; `model_name` for embedding), base_url (http/https) and the
-#            secret NAME -- a catalog pick or anything custom; for inference and decision
+#            secret NAME -- a catalog pick or anything custom; for inference and utility
 #            also max_tokens (1..100000) and temperature (0..2), for embedding embed_dim;
-#            persona_text (≤ 2000), disabled_profiles. Classifier enabled/timeout_sec are
+#            persona_text (≤ 2000), disabled_profiles. Decision model enabled/timeout_sec are
 #            agent-tier only (guard policy).
 #   session  models.inference.model, models.inference.temperature, disabled_profiles
 # so decisions.*, guard.*, retention and limits.* are agent-tier only by construction.
-# Capabilities (catalog): the decision role -- or inference when decision is null --
+# Capabilities (catalog): the utility role -- or inference when utility is null --
 # needs json_mode; inference needs tools when an enabled profile has tools. Only
 # catalog models are capability-checked; a custom model is accepted as typed at the
 # agent and user tiers (the session tier stays catalog-only). A CATALOG pick at the
@@ -43,10 +43,13 @@
 # base_urls -- brings its catalog provider (resolve, every role, `model_roles` below):
 # from ANOTHER provider, that provider's id, apikey_secret_key and the picked base_url
 # (else its first); from the same provider, the agent tier's endpoint stays unless a
-# catalog base_url was picked. An embedding pick also brings the model's embed_dim. A
+# catalog base_url was picked. A model id listed under several providers (a vendor and
+# a gateway such as opencode) resolves to the one whose base_urls hold the picked
+# base_url, else the picked provider, else the role's current one, else the first
+# listed. An embedding pick also brings the model's embed_dim. A
 # secret name set at the user or session tier wins over the catalog's. A CUSTOM pick
 # (model or base_url outside the catalog) stands as typed. Accepted risk: a user's
-# custom URL can receive an inherited secret, and a user can point their own classifier
+# custom URL can receive an inherited secret, and a user can point their own decision model
 # anywhere (their own sessions' guard decisions only).
 #
 # PROFILES: definition.profiles minus `disabled_profiles`; the router's default
@@ -76,19 +79,23 @@ context:
   agent_id_pattern: "^[a-z][a-z0-9-]{1,31}$"
   schema_version: 1
   supported_schema_versions: [0, 1]
+  cas_attempts: 3
+  tier_ver: 0
+  tier_conflict: false
+  tier_unreadable: false
   # Each model role: the catalog `kind` its models come from and the key naming the model.
   model_roles:
     inference: {kind: inference, key: model}
-    decision: {kind: inference, key: model}
-    classifier: {kind: classifier, key: model}
+    utility: {kind: inference, key: model}
+    decision: {kind: decision, key: model}
     embedding: {kind: embedding, key: model_name}
   allowed_paths:
     user: [models.inference.provider, models.inference.model, models.inference.base_url,
            models.inference.apikey_secret_key, models.inference.max_tokens, models.inference.temperature,
+           models.utility.provider, models.utility.model, models.utility.base_url,
+           models.utility.apikey_secret_key, models.utility.max_tokens, models.utility.temperature,
            models.decision.provider, models.decision.model, models.decision.base_url,
-           models.decision.apikey_secret_key, models.decision.max_tokens, models.decision.temperature,
-           models.classifier.provider, models.classifier.model, models.classifier.base_url,
-           models.classifier.apikey_secret_key,
+           models.decision.apikey_secret_key,
            models.embedding.provider, models.embedding.model_name, models.embedding.base_url,
            models.embedding.apikey_secret_key, models.embedding.embed_dim,
            persona_text, disabled_profiles]
@@ -234,15 +241,41 @@ functions:
                 {{ {r: k for r in model_roles
                     for k in [next((t[r]['apikey_secret_key'] for t in _low
                                     if isinstance(t.get(r), dict) and t[r].get('apikey_secret_key')), None)] if k} }}
-            - _cat: >-
-                {{ {str(prov.get('kind')) + ':' + str(mm['id']): {'p': prov, 'm': mm}
-                    for prov in ((harness_defaults.get('catalog') or {}).get('providers') or [])
-                    for mm in (prov.get('models') or [])} }}
+            - _picked_prov: >-
+                {{ {r: p for r in model_roles
+                    for p in [next((t[r]['provider'] for t in _low
+                                    if isinstance(t.get(r), dict) and t[r].get('provider')), None)] if p} }}
+            # The role's provider below the user and session tiers: "same provider" means
+            # this one, never a provider the pick itself names.
+            - _base_prov: >-
+                {{ {r: next((t[r]['provider'] for t in [_agent_sections.get('models') or {},
+                                                        _definition.get('models') or {},
+                                                        (harness_defaults.get('defaults') or {}).get('models') or {}]
+                             if isinstance(t.get(r), dict) and t[r].get('provider')), None)
+                    for r in model_roles} }}
+            # kind:model -> every catalog entry serving it, in catalog order: one model id
+            # can sit under several providers (a vendor and a gateway such as opencode).
+            - _cands: >-
+                {{ (lambda ents: {e['k']: [x for x in ents if x['k'] == e['k']] for e in ents})(
+                     [{'k': str(prov.get('kind')) + ':' + str(mm['id']), 'p': prov, 'm': mm}
+                      for prov in ((harness_defaults.get('catalog') or {}).get('providers') or [])
+                      for mm in (prov.get('models') or [])]) }}
+            # The catalog entry a pick means: a picked base_url decides (none matching: a
+            # custom pick, None); else the picked provider, the role's provider below the
+            # user and session tiers, then the first entry.
+            - _hit: >-
+                {{ {r: (next((c for c in cs if _picked_url[r] in (c['p'].get('base_urls') or [])), None)
+                        if r in _picked_url else
+                        next((c for c in cs if c['p'].get('id') == _picked_prov.get(r)), None)
+                        or next((c for c in cs if c['p'].get('id') == _base_prov.get(r)), None)
+                        or cs[0])
+                    for r, m in _picked.items()
+                    for cs in [_cands.get(model_roles[r]['kind'] + ':' + str(m)) or []] if cs} }}
             - config: >-
                 {{ dict(config, models=dict(config.get('models') or {}, **{
-                     r: (lambda cur, c, url, key: (
+                     r: (lambda cur, c, url, key, base: (
                            dict(cur, base_url=url) if url in (c['p'].get('base_urls') or []) else cur)
-                           if cur.get('provider') == c['p'].get('id') else
+                           if base == c['p'].get('id') else
                            dict({'max_tokens': c['m']['max_tokens']} if c['m'].get('max_tokens') else {},
                                 **dict(cur, provider=c['p'].get('id'),
                                        base_url=(url if url in (c['p'].get('base_urls') or [])
@@ -250,11 +283,9 @@ functions:
                                        apikey_secret_key=key or c['p'].get('apikey_secret_key'),
                                        **({'embed_dim': c['m']['embed_dim']} if c['m'].get('embed_dim') else {}))))(
                           dict((config.get('models') or {}).get(r) or {}),
-                          _cat[model_roles[r]['kind'] + ':' + str(m)], _picked_url.get(r), _picked_key.get(r))
-                     for r, m in _picked.items() if model_roles[r]['kind'] + ':' + str(m) in _cat
-                     and (r not in _picked_url
-                          or _picked_url[r] in (_cat[model_roles[r]['kind'] + ':' + str(m)]['p'].get('base_urls') or []))}))
-                   if _picked else config }}
+                          _hit[r], _picked_url.get(r), _picked_key.get(r), _base_prov.get(r))
+                     for r in _hit if _hit[r]}))
+                   if _hit else config }}
             - _default_profile: "{{ (config.get('router') or {}).get('default_profile') }}"
             - _disabled: "{{ [p for p in (config.get('disabled_profiles') or []) if p != _default_profile] }}"
             - config: "{{ dict(config, profiles=[p for p in (config.get('profiles') or []) if p not in _disabled]) }}"
@@ -358,7 +389,7 @@ functions:
                 for mm in (prov.get('models') or [])} }}
         - _cm: "{{ _cand.get('models') or {} }}"
         - _inf: "{{ (_cm.get('inference') or {}).get('model') }}"
-        - _dec: "{{ (_cm.get('decision') or {}).get('model') if _cm.get('decision') else _inf }}"
+        - _util: "{{ (_cm.get('utility') or {}).get('model') if _cm.get('utility') else _inf }}"
         - _enabled: "{{ [p for p in (_cand.get('profiles') or []) if p not in (_cand.get('disabled_profiles') or [])] }}"
         - _needs_tools: "{{ any(((profiles or {}).get(p) or {}).get('loop', {}).get('tools') for p in _enabled) }}"
         - _dp: "{{ _p.get('disabled_profiles') }}"
@@ -381,8 +412,8 @@ functions:
                + [{'path': '$.models.' + r + '.temperature', 'message': 'must be a number from 0 to 2'}
                   for r in model_roles if isinstance(_pm.get(r), dict) and _pm[r].get('temperature') is not None
                   and not (isinstance(_pm[r]['temperature'], (int, float)) and not isinstance(_pm[r]['temperature'], bool) and 0 <= _pm[r]['temperature'] <= 2)]
-               + ([{'path': '$.models', 'message': 'the decision model ' + str(_dec) + ' lacks json_mode'}]
-                  if _dec in _models and not _models[_dec].get('json_mode') else [])
+               + ([{'path': '$.models', 'message': 'the utility model ' + str(_util) + ' lacks json_mode'}]
+                  if _util in _models and not _models[_util].get('json_mode') else [])
                + ([{'path': '$.models.inference', 'message': str(_inf) + ' lacks tools, which an enabled profile needs'}]
                   if _needs_tools and _inf in _models and not _models[_inf].get('tools') else [])
                + ([{'path': '$.persona_text', 'message': 'longer than 2000 characters'}]
@@ -530,42 +561,91 @@ main:
                  if _forbidden else
                {'code': 'invalid_input', 'message': '; '.join(e['path'] + ' ' + e['message'] for e in change_errors), 'retryable': False}
                  if _invalid else None }}
-        - _row: "{{ cur['rows'][scope if scope == 'user' else 'agent'] or {} }}"
-        - _sections: "{{ _row.get('sections') or {} }}"
-        - new_row:
-            schema_version: "{{ schema_version }}"
-            version: "{{ (_row.get('version') or 0) + 1 }}"
-            sections: >-
-              {{ ((lambda f: (lambda a, b: f(f, a, b)))(
-                    lambda self, a, b: dict(a, **{
-                      k: (self(self, a[k], v) if isinstance(a.get(k), dict) and isinstance(v, dict) else v)
-                      for k, v in b.items()}))(_sections, patch or {}))
-                 if mode == 'save' else
-                 ({k: v for k, v in _sections.items() if k != section} if section else {}) }}
-            updated_at: "{{ now().isoformat() }}"
-            updated_by: "{{ str(__user_info__.get('user_id')) }}"
 
-    - task_name: write-agent-tier
-      skip_if: "{{ not (valid and mode in ['save', 'reset'] and do_write and scope == 'agent') }}"
-      activity:
-        type: builtin.state.set_state
-        input:
-          in_global_ns: true
-          namespace: "agent.{{ aid }}"
-          key: config
-          value: "{{ new_row }}"
-          topic: config
+    # ── write under compare-and-set (P15) ───────────────────────────────────
+    # The patch is merged into the tier row as it is NOW, not as resolve-current saw it, and
+    # written only if nobody wrote it in between; otherwise re-read and re-merge, up to
+    # cas_attempts times. Concurrent saves of different sections therefore both land.
+    - task_name: write-tier
+      skip_if: "{{ not (valid and mode in ['save', 'reset'] and do_write) }}"
+      loop:
+        in: "{{ range(cas_attempts) }}"
+        foreach: cas_attempt
+        do:
+          tasks:
+            - task_name: read-tier-fresh
+              activity:
+                type: builtin.state.get_state_with_ts
+                input:
+                  in_global_ns: "{{ scope == 'agent' }}"
+                  namespace: "agent.{{ aid }}"
+                  key: config
+              output:
+                set:
+                  - _fresh: "{{ _ if isinstance(_, dict) else {} }}"
+                  - tier_ver: "{{ int(_fresh.get('version') or 0) }}"
+                  - tier_conflict: false
+                  - fresh_row@: "{{ _fresh.get('value') if isinstance(_fresh.get('value'), dict) else {} }}"
+                  - tier_unreadable: "{{ fresh_row.get('schema_version', 0) not in supported_schema_versions }}"
 
-    - task_name: write-user-tier
-      skip_if: "{{ not (valid and mode in ['save', 'reset'] and do_write and scope == 'user') }}"
-      activity:
-        type: builtin.state.set_state
-        input:
-          in_global_ns: false
-          namespace: "agent.{{ aid }}"
-          key: config
-          value: "{{ new_row }}"
-          topic: config
+            - task_name: plan-tier-row
+              skip_if: "{{ tier_unreadable }}"
+              set:
+                - _sections: "{{ fresh_row.get('sections') or {} }}"
+                - new_row:
+                    schema_version: "{{ schema_version }}"
+                    version: "{{ (fresh_row.get('version') or 0) + 1 }}"
+                    sections: >-
+                      {{ ((lambda f: (lambda a, b: f(f, a, b)))(
+                            lambda self, a, b: dict(a, **{
+                              k: (self(self, a[k], v) if isinstance(a.get(k), dict) and isinstance(v, dict) else v)
+                              for k, v in b.items()}))(_sections, patch or {}))
+                         if mode == 'save' else
+                         ({k: v for k, v in _sections.items() if k != section} if section else {}) }}
+                    updated_at: "{{ now().isoformat() }}"
+                    updated_by: "{{ str(__user_info__.get('user_id')) }}"
+
+            - task_name: write-agent-tier
+              skip_if: "{{ tier_unreadable or scope != 'agent' }}"
+              activity:
+                type: builtin.state.set_state
+                input:
+                  in_global_ns: true
+                  namespace: "agent.{{ aid }}"
+                  key: config
+                  value: "{{ new_row }}"
+                  topic: config
+                  expected_version: "{{ tier_ver }}"
+              output:
+                set:
+                  - tier_conflict: "{{ isinstance(_, dict) and _.get('ok') is False }}"
+
+            - task_name: write-user-tier
+              skip_if: "{{ tier_unreadable or scope != 'user' }}"
+              activity:
+                type: builtin.state.set_state
+                input:
+                  in_global_ns: false
+                  namespace: "agent.{{ aid }}"
+                  key: config
+                  value: "{{ new_row }}"
+                  topic: config
+                  expected_version: "{{ tier_ver }}"
+              output:
+                set:
+                  - tier_conflict: "{{ isinstance(_, dict) and _.get('ok') is False }}"
+
+            - task_name: tier-written
+              raise: {if: "{{ tier_unreadable or not tier_conflict }}", type: break}
+
+    - task_name: tier-not-written
+      skip_if: "{{ not (valid and mode in ['save', 'reset'] and do_write and (tier_conflict or tier_unreadable)) }}"
+      set:
+        - do_write: false
+        - error: >-
+            {{ {'code': 'conflict', 'message': 'the ' + scope + ' tier kept changing under concurrent saves', 'retryable': True}
+                 if tier_conflict else
+               {'code': 'invalid_state', 'message': 'the ' + scope + ' tier row has an unsupported schema_version', 'retryable': False} }}
 
     - task_name: shape-write
       skip_if: "{{ not valid or mode not in ['save', 'reset'] }}"

@@ -31,13 +31,13 @@ test_data:
       ambiguity: {type: score, score: 0.6, probabilities: {"0": 0.5, "1": 0.4, "2": 0.1}}
   models: &models
     inference: {model: deepseek-v4-pro, apikey_secret_key: "global/DEMO_DEEPSEEK_APIKEY", max_tokens: 1200}
-    decision: null
-    decision_default_max_tokens: 600
-    classifier: {provider: typesafe, model: typed-decisions, worker_default: true, enabled: true, timeout_sec: 10}
+    utility: null
+    utility_default_max_tokens: 600
+    decision: {provider: typesafe, model: typed-decisions, worker_default: true, enabled: true, timeout_sec: 10}
   models_off: &models_off
     inference: {model: deepseek-v4-pro, apikey_secret_key: "global/DEMO_DEEPSEEK_APIKEY", max_tokens: 1200}
-    decision: null
-    classifier: {enabled: false}
+    utility: null
+    decision: {enabled: false}
   default: &default {route: chat, needs_context: 0.0, moco-docs: 0.0, ambiguity: 0}
 
 test_cases:
@@ -60,7 +60,7 @@ test_cases:
         - "{{ data['confidence'] == {'route': 0.8, 'needs_context': 0.8, 'moco-docs': 0.4, 'ambiguity': 0.5} }}"
         - "{{ data['decided_by'] == 'system_one' and data['model'] == 'typed-decisions' and data['replaced'] == [] }}"
         - "{{ data['probabilities'] == {'route': {'chat': 0.2, 'rag': 0.8}} }}"
-        - "{{ data['usage'] == {'classifier_calls': 1, 'llm_calls': 0, 'tokens_in': 50, 'tokens_out': 5} }}"
+        - "{{ data['usage'] == {'decision_calls': 1, 'llm_calls': 0, 'tokens_in': 50, 'tokens_out': 5} }}"
         - "{{ data['keymap']['source_0'] == 'moco-docs' }}"
 
   - id: an-answer-outside-the-offered-labels-takes-its-default
@@ -85,8 +85,8 @@ test_cases:
       assert:
         - "{{ ok == True and data['decided_by'] == 'system_one' }}"
 
-  - id: models-classifier-timeout-is-the-default-budget
-    input: {qset: route, models: {classifier: {worker_default: true, enabled: true, timeout_sec: 20}}}
+  - id: models-decision-model-timeout-is-the-default-budget
+    input: {qset: route, models: {decision: {worker_default: true, enabled: true, timeout_sec: 20}}}
     mocks:
       - {step_name: render-qset, _: *request}
       - step_name: classify
@@ -105,7 +105,7 @@ test_cases:
         - "{{ ok == True and data['decided_by'] == 'default' }}"
         - "{{ data['choices'] == {'route': 'chat'} and data['scores'] == {'ambiguity': 0} }}"
         - "{{ data['nouls'] == {'needs_context': 0.0, 'moco-docs': 0.0} }}"
-        - "{{ data['usage']['classifier_calls'] == 0 }}"
+        - "{{ data['usage']['decision_calls'] == 0 }}"
 
   - id: disabled-with-fallback-none-is-unavailable
     input: {qset: route, models: *models_off, fallback: none}
@@ -116,9 +116,9 @@ test_cases:
         - ok: false
         - data: null
       assert:
-        - "{{ error == {'code': 'unavailable', 'message': 'classifier disabled', 'retryable': True} }}"
+        - "{{ error == {'code': 'unavailable', 'message': 'decision model disabled', 'retryable': True} }}"
 
-  - id: a-connection-error-falls-back-to-the-decision-model
+  - id: a-connection-error-falls-back-to-the-utility-model
     input: {qset: route, models: *models, fallback: llm, default: *default}
     mocks:
       - {step_name: render-qset, _: *request}
@@ -132,7 +132,7 @@ test_cases:
         - "{{ data['choices'] == {'route': 'rag'} and data['nouls'] == {'needs_context': 0.75, 'moco-docs': 0.1} }}"
         # No probabilities from a chat model: only nouls get a confidence.
         - "{{ data['confidence'] == {'needs_context': 0.5, 'moco-docs': 0.8, 'route': None, 'ambiguity': None} }}"
-        - "{{ data['usage']['llm_calls'] == 1 and data['usage']['classifier_calls'] == 0 }}"
+        - "{{ data['usage']['llm_calls'] == 1 and data['usage']['decision_calls'] == 0 }}"
         - "{{ data['probabilities'] == {} }}"
 
   - id: a-5xx-with-fallback-default-answers-the-defaults
@@ -155,7 +155,7 @@ test_cases:
       assert:
         - "{{ ok == False and error['code'] == 'unavailable' and 'timeout' in error['message'] }}"
 
-  - id: a-failing-decision-model-is-unavailable-too
+  - id: a-failing-utility-model-is-unavailable-too
     input: {qset: route, models: *models, fallback: llm}
     mocks:
       - {step_name: render-qset, _: *request}
@@ -165,7 +165,7 @@ test_cases:
         _: {result: error, error_type: AuthenticationError, error_message: "Error code: 401"}
     expect:
       assert:
-        - "{{ ok == False and error['code'] == 'unavailable' and 'the decision model failed: Error code: 401' in error['message'] }}"
+        - "{{ ok == False and error['code'] == 'unavailable' and 'the utility model failed: Error code: 401' in error['message'] }}"
 
   # A malformed qset is a bug: it raises whatever the fallback says.
   - id: a-4xx-raises-even-with-a-fallback
@@ -231,17 +231,17 @@ test_cases:
   # ── Off unless an endpoint is stated (F70) ──────────────────────────────
   # No base_url and no worker_default: the activity would fall back to the hosted
   # TypeSafe API, so decide never calls it (the classify mock is a sentinel).
-  - id: an-unstated-classifier-is-not-called
-    input: {qset: route, models: {classifier: {enabled: true}}, fallback: none}
+  - id: an-unstated-decision-model-is-not-called
+    input: {qset: route, models: {decision: {enabled: true}}, fallback: none}
     mocks:
       - {step_name: render-qset, _: *request}
       - {step_name: classify, _: "{{ 1 / 0 }}"}
     expect:
       assert:
-        - "{{ ok == False and error == {'code': 'unavailable', 'message': 'classifier not configured', 'retryable': True} }}"
+        - "{{ ok == False and error == {'code': 'unavailable', 'message': 'decision model not configured', 'retryable': True} }}"
 
-  - id: a-base-url-states-the-classifier
-    input: {qset: route, models: {classifier: {enabled: true, base_url: "http://localhost:8002"}}}
+  - id: a-base-url-states-the-decision-model
+    input: {qset: route, models: {decision: {enabled: true, base_url: "http://localhost:8002"}}}
     mocks:
       - {step_name: render-qset, _: *request}
       - {step_name: classify, _: *s1}

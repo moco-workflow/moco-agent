@@ -2,7 +2,7 @@
 # ================================================================================
 # PROFILE.MOCO-ASSISTANT.BUILDER — the `builder` profile (plan-18 step 8, design §13.2)
 # ================================================================================
-# A `kind: wfspec`, `mode: async` profile: subagent.builder answers the turn with
+# A `kind: wfspec`, `mode: async` profile: moco-evolve/evolve.build answers the turn with
 # async_started and a job_request, and the session starts it as a job (§6.12); the
 # plan comes back as a plan_review pending action, the build as a relayed turn.
 # Gated by requires.worker: claude_agent (claude_agent.query) and not for guests.
@@ -22,7 +22,8 @@ context:
     needs_rewrite: true
     budget_sec: 20
     estimated_sec: 5
-    wfspec: {name: subagent.builder}
+    # The builder lives in the moco-evolve toolkit (plan-20 G2), shared by every agent.
+    wfspec: {name: moco-evolve/evolve.build}
 
 output:
   profile: "{{ profile }}"

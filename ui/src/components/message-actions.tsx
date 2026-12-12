@@ -14,6 +14,8 @@ const STATUS_LABELS: Record<string, { label: string; className: string }> = {
   busy: { label: 'busy', className: 'bg-amber-950 text-amber-300' },
   error: { label: 'error', className: 'bg-red-950 text-red-300' },
   needs_approval: { label: 'needs approval', className: 'bg-blue-950 text-blue-300' },
+  // needs_approval on an ask_user question (pending kind user_input): no approval asked.
+  needs_input: { label: 'waiting for your answer', className: 'bg-blue-950 text-blue-300' },
   async_started: { label: 'running in background', className: 'bg-blue-950 text-blue-300' },
 };
 
@@ -23,6 +25,8 @@ interface MessageActionsProps {
   /** Which profile answered: chat, rag, ... */
   route?: string | null;
   status?: string;
+  /** The open pending action's kind on a needs_approval answer: `user_input` is a question. */
+  pendingKind?: string;
   /** The agent-cli run behind the answer. No id, no trace link -- never a guessed one. */
   workflowId?: string;
   /** Rate the answer; absent when this answer cannot be rated (no turn, guest, ...). */
@@ -39,9 +43,10 @@ interface MessageActionsProps {
  * once; a 👎 first asks what was wrong and whether to share the exchange (F73,
  * design §6.17.6): shared exchanges are readable by every user of the agent.
  */
-export function MessageActions({ route, status, workflowId, onRate, feedback, setupNeeded }: MessageActionsProps) {
+export function MessageActions({ route, status, pendingKind, workflowId, onRate, feedback, setupNeeded }: MessageActionsProps) {
   const canTrace = isTraceableWorkflowId(workflowId);
-  const badge = setupNeeded ? SETUP_BADGE : status ? STATUS_LABELS[status] : undefined;
+  const shownStatus = status === 'needs_approval' && pendingKind === 'user_input' ? 'needs_input' : status;
+  const badge = setupNeeded ? SETUP_BADGE : shownStatus ? STATUS_LABELS[shownStatus] : undefined;
   const [sending, setSending] = useState<'up' | 'down' | null>(null);
   const [rateError, setRateError] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);

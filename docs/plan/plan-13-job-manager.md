@@ -92,7 +92,8 @@ Phase 3 per §19, together with async tools and the builder (F9 resolved).
 
 ## 8. Risks & open issues
 
-- No CAS (P15): handled by the single-writer rule; the job entity re-reads its row before each
+- Single writer, not CAS (P15): platform compare-and-set exists now, but the job row has one
+  live writer, so the single-writer rule still covers it; the job entity re-reads its row before each
   `report` and stops if a cancel event has arrived.
 - No push channel (P4): polling `get_session` is the only guaranteed delivery path (F12).
 - Detached children under `moco run <file>` fall back to inline (P7): unit tests mock

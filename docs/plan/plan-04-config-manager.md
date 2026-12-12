@@ -25,7 +25,7 @@ probabilistic checks (plan-05).
 | --- | --- | --- |
 | `access.yaml` | `authorize {action, resource, scope, definition_access}` → `{allow, reason}` (**built**) | — (pure) |
 | `namespace-admin.yaml` | `{package_name, exclude_user_ids}` → `{namespace_id, is_admin}` for the caller (**built**, 2026-10-09, F48) | — (pure: two deploy-DB reads) |
-| `agent-harness-defaults.yaml` | — (data) | Every section's defaults incl. `decisions.*`, `guard.*`, `limits` (incl. `cost`, `retire_throwaway_after_idle_sec`), `retention`, `memory`, `context`, `classifier`; plus `models:` catalog (endpoint, models, capabilities `tools`, `json_mode`, context window). |
+| `agent-harness-defaults.yaml` | — (data) | Every section's defaults incl. `decisions.*`, `guard.*`, `limits` (incl. `cost`, `retire_throwaway_after_idle_sec`), `retention`, `memory`, `context`, `decision`; plus `models:` catalog (endpoint, models, capabilities `tools`, `json_mode`, context window). |
 | `agent-config.yaml` | `resolve {session_overrides?}`, `validate {partial, scope}`, `save {scope, patch}`, `reset {scope, section?}`, `list_models` (**all built**, 2026-10-06) | One `config` row per tier: `agent.<id>` (agent tier, `in_global_ns: true`) and `<uid>:agent.<id>` (user tier). Row `{schema_version: 1, version, sections, updated_at, updated_by}` |
 
 ## 3. Dependencies
@@ -71,8 +71,8 @@ probabilistic checks (plan-05).
    anything not listed is agent-tier only, so `decisions.*`, `guard.*`, `retention` and `limits.*`
    are by construction. `agent_forbidden` holds dotted paths (F48: `access.namespace_admins`
    and the two computed keys); a patch may neither set one nor replace one of its ancestors.
-5. **`validate`** — **done** except extension references and `config_schema` (phase 2): allowlist per scope; capability rules — the `decision` role, or `inference`
-   when `decision` is null, needs `json_mode`; `inference` needs `tools` if any enabled profile
+5. **`validate`** — **done** except extension references and `config_schema` (phase 2): allowlist per scope; capability rules — the `utility` role, or `inference`
+   when `utility` is null, needs `json_mode`; `inference` needs `tools` if any enabled profile
    has `tools`; extension references via `agent-registry validate`; each `extensions.<name>`
    section against its `config_schema`; `persona_text` ≤ 2000.
 6. **`save`** — **done**: `access authorize` (write, scope) first, then validate, then merge the
@@ -98,7 +98,7 @@ model in a new session, agent-tier save refused, non-catalog model refused, rese
 - Allowlists: user sets a catalog model (ok) / non-catalog model (error) / `guard.*` (error) /
   `limits.cost` (error); session sets temperature (ok) / toolsets (error); agent tier cannot set
   `agent_id`, `harness`.
-- Capabilities: `decision: null` + inference without `json_mode` rejected; a tools profile with
+- Capabilities: `utility: null` + inference without `json_mode` rejected; a tools profile with
   a non-tools inference model rejected.
 - `save scope: agent` by non-admin → `ok: false, code: forbidden`.
 - Namespace admins (**done**, F48): `agent-config.ns-admin.test.yaml` (11: flag stamped from
@@ -121,7 +121,7 @@ model in a new session, agent-tier save refused, non-catalog model refused, rese
 
 ## 8. Risks & open issues
 
-- **F70 (resolved, 0.14.0)**: `model-readiness` (Foundation) + `agent-admin get_readiness` report per role whether it is set up, statically (secret names, null fields; the worker's environment stays `unknown`). `models.classifier.worker_default` is agent-tier only.
+- **F70 (resolved, 0.14.0)**: `model-readiness` (Foundation) + `agent-admin get_readiness` report per role whether it is set up, statically (secret names, null fields; the worker's environment stays `unknown`). `models.decision.worker_default` is agent-tier only.
 - Phase 0 (done): `config_version` is a joined token, `d<defaults version>+a<definition
   version>`, because the expression sandbox has no hash function. Phase 1 appends the stored
   rows' versions. The definition is loaded as `agent-<agent_id>/agent.<agent_id>` (F40).
@@ -134,7 +134,10 @@ model in a new session, agent-tier save refused, non-catalog model refused, rese
   calls (~0.2 s each). Fine at session `init`; too much for the per-turn check plan-14 wants. That
   check should read only the two tier rows' `version`s (and rely on upgrade-on-idle for package
   changes) and call `resolve` only when they moved.
-- No CAS (P15): concurrent admin saves are last-write-wins. Acceptable for config; the admin UI
+- ~~No CAS (P15)~~ **Resolved (foundation 0.21.0):** save/reset re-read the tier row and write it
+  by compare-and-set, re-merging the patch on a conflict (3 attempts, then `code: conflict`).
+  Concurrent saves of different sections both land; two saves of the *same* key still resolve
+  last-writer-wins, as intended. The admin UI
   shows `config_version` so a stale edit is visible.
 - Cost-limit and retention defaults are placeholders (open questions 14, 15).
 - **Namespace admins (F48)**: two deploy-DB reads per `resolve` (session init, each

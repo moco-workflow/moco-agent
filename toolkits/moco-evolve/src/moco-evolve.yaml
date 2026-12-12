@@ -9,11 +9,17 @@
 #   ──────────────────── ─────────────────────────────────────── ────────────
 #   evolve.validate      builtin.wfspec.validate (P-1)            none
 #   evolve.read_package  wfspec.get + get_latest_package + files  read
-#   evolve.test          sys.run_test (unmocked activities run!)  external
+#   evolve.run_tests     sys.run_test (unmocked activities run!)  external
 #   evolve.publish       sys.deploy.wfspec + sys.deploy.package   write
 #                        .publish (P-2 manifest, P-3 privilege)
 #   evolve.release       sys.deploy.package.release (deploy,      write
 #                        add/remove targets, undeploy = rollback)
+#   evolve.compose       the DSL guide + draft checks (validate)   none
+#   evolve.run_draft     run draft files as content, as the       external
+#                        caller; static guard, no sandbox (§6.17.7)
+#   evolve.request       capability-request file (rung 4: what     write
+#                        the platform lacks; a repeat is a vote)
+#   evolve.build         the shared `builder` profile body, not a tool (moco-evolve/evolve.build)
 #
 # Every tool runs as the CALLING user (tool.run-workflow): the platform's P-3 checks decide
 # where that user may publish or deploy. An admin enables the toolset per agent by importing
@@ -31,7 +37,7 @@ header:
   workflow_name: moco-evolve
 
 output:
-  tools: ["evolve.validate", "evolve.read_package", "evolve.test", "evolve.publish", "evolve.release"]
+  tools: ["evolve.validate", "evolve.read_package", "evolve.run_tests", "evolve.publish", "evolve.release", "evolve.compose", "evolve.run_draft", "evolve.request"]
 
 main:
   task_name: noop

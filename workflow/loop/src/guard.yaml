@@ -28,7 +28,7 @@
 # other item is kept (action `fence`). check_output: grounded_p (only with passages)
 # and answered_p (qset.guard.output).
 #
-# FAILING CLOSED (§6.13). decide runs with `fallback: none`: if the classifier is
+# FAILING CLOSED (§6.13). decide runs with `fallback: none`: if the decision model is
 # disabled or down, screen_content still neutralises and fences every item
 # (injection_p null) and check_output returns grounded_p null, so the turn is not
 # curated into memory. `degraded: true` says so. A malformed qset is a bug and
@@ -39,7 +39,7 @@
 #                   arguments
 # check_tool_call (phase 2): one request per call (qset.guard.tool). It can only
 # ESCALATE an auto call to approve (§6.9.7), never allow one: escalate when
-# overreach_p ≥ decisions.guard.tool_escalate_p, and also when the classifier is
+# overreach_p ≥ decisions.guard.tool_escalate_p, and also when the decision model is
 # down (degraded) -- failing closed means asking the human. tool-executor calls it
 # for auto calls with side effects, when config.guard.checks lists it.
 #
@@ -48,7 +48,7 @@
 #   run_checks      checks, question, answer, passages  {answer, grounded_p, answered_p,
 #                                                       blocked, reason, verdicts, degraded}
 # check_input (off by default, guard.input_check): blocks at
-# decisions.guard.input_block_p on either noul. It FAILS OPEN -- classifier down →
+# decisions.guard.input_block_p on either noul. It FAILS OPEN -- decision model down →
 # allow, degraded -- because refusing every message during an outage would take the
 # agent down, while fencing and screening still protect what reaches the model.
 # run_checks runs a profile's output_checks in order: `check_output` (built in) and

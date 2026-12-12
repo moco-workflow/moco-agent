@@ -36,7 +36,7 @@ request).
 | ~~`evolve.search_capabilities`~~ | replaced by `moco_search` (toolset `moco-platform`, §6.9.13, F80): activities by tier, workflows shared to all, the agent's own builds | dropped |
 | `evolve.validate` | `builtin.wfspec.validate` (P-1) | built |
 | `evolve.read_package` | `wfspec.get` + `get_latest_package` / `package.get` + `get_files`; asserts `view_wfspec_source` | built |
-| `evolve.test` | `sys.run_test` with the files as content; side effects `external` (unmocked activities run) | built |
+| `evolve.run_tests` | `sys.run_test` with the files as content; side effects `external` (unmocked activities run) | built |
 | `evolve.eval` | `eval-run` | not yet |
 | `evolve.build` | async tool; starts the builder job (moco-assistant's `subagent.builder`, generalised) | not yet (needs F75) |
 | `evolve.publish` | validate → wfspec row (`sys.deploy.wfspec`) → version bump → `sys.deploy.package.publish`, private to the caller; provenance `manifest.origin {agent_id, user_id, via, at}`; refuses `agent-harness*` and `moco-evolve` until 4d's gates | built |
@@ -58,7 +58,7 @@ request).
 
 - Harness plans 03 (conformance kit), 07 (curator, promotion pattern), 10 (tool providers,
   `tool.run-workflow`, policy), 12 (HITL approvals), 13 (job manager, `tool-job`), 14 (session-store,
-  feedback), 16 (agent-admin, UI), 17 (schedules), 18 (builder, answer set, classifier eval step 9).
+  feedback), 16 (agent-admin, UI), 17 (schedules), 18 (builder, answer set, decision model eval step 9).
 - Platform (`moco-core/docs/self-evolving-runtime.md`): **P-1** `builtin.wfspec.validate`, **P-2**
   server-side manifest extraction (both F76) and **P-3** deploy authorization (F74) are built and
   deployed (2026-12-03). **P-4** sandbox activity policy blocks `auto` publishing (4c). P-5 and P-6
@@ -103,7 +103,7 @@ request).
 **4b — the toolkit** (every write on `approve`)
 
 6. `moco-evolve` package, imported by a `workflow` provider into toolset `moco-evolve`.
-   **Built (0.1.0, 2026-12-03):** `evolve.validate`, `evolve.read_package`, `evolve.test`,
+   **Built (0.1.0, 2026-12-03):** `evolve.validate`, `evolve.read_package`, `evolve.run_tests`,
    `evolve.publish`, `evolve.release` (rollback = `undeploy` / `remove_targets`); 12 tests. Search is
    `moco_search` (F80), and an agent's own builds (`manifest.origin.agent_id`) are listed there at
    once, so `evolve.register` is optional. **Open:** `evolve.eval`, `evolve.build`, `evolve.register`.
@@ -111,7 +111,7 @@ request).
    `standard` / `extended` / `full` (`tools.platform.activity_access`), shared workflows, per-call
    permission from the target; UI Tools → Platform access. Verified live on the dev stage.
 7. F75: claude profiles receive auto, credential-free workflow tools. The builder calls
-   `evolve.validate` / `evolve.test` in its implement phase instead of offline `moco validate` only.
+   `evolve.validate` / `evolve.run_tests` in its implement phase instead of offline `moco validate` only.
    **Open**; it blocks `evolve.build`.
 8. A `side_effects` floor for workflow tools wrapping deploy (`tool-registry`). **Open.** Until then
    the declarations hold the line: `evolve.publish` and `evolve.release` declare `write`, and a
@@ -135,7 +135,7 @@ request).
 16. Harness gates (lint → touched packages' suites → conformance kit → evals → canary → promote →
     rollback); `evolve/<proposal_id>` commits and merge on green through a git-host tool (open
     question 18).
-17. First targets: F63 thresholds from the step-9 classifier eval; `check_output` (F46); prompt A/B by
+17. First targets: F63 thresholds from the step-9 decision model eval; `check_output` (F46); prompt A/B by
     canary.
 
 **4e — grow**
@@ -178,7 +178,7 @@ request).
 
 ## 8. Risks & open issues
 
-- **Over-confident judging.** The CPU classifier is weak (F63); an eval that cannot separate good from
+- **Over-confident judging.** The CPU decision model is weak (F63); an eval that cannot separate good from
   bad turns would drive wrong changes. The 4a eval must show it separates on the labelled set
   before 4c lets proposals apply automatically.
 - **Privilege laundering through schedules**: they run as the installer even after the installer loses
@@ -191,9 +191,9 @@ request).
   agents.
 - **Shared workflows without a `tool` declaration** count as `external` and ask for approval on every
   call. Authors who want agents to call them freely declare read-only side effects.
-- **The injection screen and catalog data**: the CPU classifier scored JSON tool results as
+- **The injection screen and catalog data**: the CPU decision model scored JSON tool results as
   instruction-like (0.44–0.52 vs the 0.35 threshold), so `moco_search` answers in plain text. It still
-  misfires occasionally; F63 (classifier tuning) covers the threshold.
+  misfires occasionally; F63 (decision model tuning) covers the threshold.
 - **Runaway growth**: rate limits, probation and retirement (4e).
 - **Drift from git** for harness changes: publish only from an `evolve/` commit (4d).
 - **Privacy**: the feedback pool holds content only with per-case consent; it is global, so every user

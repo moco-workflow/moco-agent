@@ -50,6 +50,9 @@ header:
 
 context:
   valid_modes: ["load", "validate", "list"]
+  named_extensions: []
+  external_packages: []
+  external_catalogs: []
   # The harness is split into packages that all start with harness_prefix
   # (plan-00 §4): `list` must not mistake one for an agent.
   harness_prefix: agent-harness
@@ -434,10 +437,9 @@ main:
                 message: "agent-registry: agent.{{ aid }} uses prompt(s) that are not deployed: {{ ', '.join(resolved['missing']) }}"
 
             # The other extensions a definition names, wherever they live.
-            - task_name: check-extensions
+            - task_name: name-extensions
               set:
-                - _known: "{{ set((cat_agent.get('wfspecs') or []) + (cat_library.get('wfspecs') or [])) }}"
-                - _named: >-
+                - named_extensions: >-
                     {{ ([('router.custom', (definition.get('router') or {}).get('custom'))]
                         if (definition.get('router') or {}).get('custom') else [])
                        + [('hooks', h.get('wfspec')) for h in (definition.get('hooks') or [])]
@@ -446,9 +448,41 @@ main:
                           if c not in builtin_providers]
                        + [('profiles.' + n + '.wfspec', (p.get('wfspec') or {}).get('name'))
                           for n, p in profiles.items() if p.get('kind') == 'wfspec'] }}
+                # A package-qualified name outside the harness (a toolkit's shared builder,
+                # moco-evolve/evolve.build, plan-20 G2) is checked against THAT package.
+                - external_packages: >-
+                    {{ sorted(set(str(name).split('/')[0] for _w, name in named_extensions
+                                  if '/' in str(name) and not str(name).startswith(harness_prefix))) }}
+
+            - task_name: catalog-external
+              skip_if: "{{ not external_packages }}"
+              loop:
+                in: "{{ external_packages }}"
+                foreach: ext_package
+                do:
+                  task_name: catalog-one-external
+                  workflow:
+                    ref: package-catalog
+                    mode: sync
+                    input: {package_name: "{{ ext_package }}"}
+                    options:
+                      retry_policy: {timeout_sec: 60, max_attempts: 1}
+                  on_error:
+                    catch: true
+              output:
+                as: external_catalogs
+
+            - task_name: check-extensions
+              set:
+                - _known: "{{ set((cat_agent.get('wfspecs') or []) + (cat_library.get('wfspecs') or [])) }}"
+                - _ext_known: >-
+                    {{ set(str(c.get('package')) + '/' + str(w)
+                           for c in ((external_catalogs or []) if external_packages else []) if isinstance(c, dict)
+                           for w in (c.get('wfspecs') or [])) }}
                 - missing_extensions: >-
-                    {{ [where + ': ' + str(name) for where, name in _named
-                        if name not in _known and not ('/' in str(name) and str(name).startswith(harness_prefix))] }}
+                    {{ [where + ': ' + str(name) for where, name in named_extensions
+                        if name not in _known and name not in _ext_known
+                           and not ('/' in str(name) and str(name).startswith(harness_prefix))] }}
 
             - task_name: reject-missing-extensions
               raise:

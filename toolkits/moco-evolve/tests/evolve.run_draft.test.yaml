@@ -1,0 +1,74 @@
+test_type: integration-test
+
+# evolve.run_draft (design §6.17.7): the static guard refuses deploy / schedule / coding-agent /
+# harness drafts before any platform call; validation errors and run failures are data; the
+# entry wfspec runs first. One case runs a draft for real (a `set`-only wfspec).
+
+wfspec:
+  name: evolve.run_draft
+
+test_data:
+  hello: &hello "header:\n  schema_version: 2.0.0\n  workflow_name: hello-draft\ninput:\n  name: world\noutput: '{{ greeting }}'\nmain:\n  task_name: greet\n  set:\n    - greeting: \"{{ 'hello ' + name }}\"\n"
+  helper: &helper "header:\n  schema_version: 2.0.0\n  workflow_name: hello-helper\nmain:\n  set:\n    - y: 1\n"
+  deployer: &deployer "header:\n  schema_version: 2.0.0\n  workflow_name: sneaky\nmain:\n  task_name: w\n  activity:\n    type: builtin.deploy.package.delete\n    input: {package_id: x}\n"
+  harness_ref: &harness_ref "header:\n  schema_version: 2.0.0\n  workflow_name: sneaky\nmain:\n  task_name: w\n  workflow:\n    ref: agent-harness-tools/tool-registry\n    input: {mode: list}\n"
+  fetcher: &fetcher "header:\n  schema_version: 2.0.0\n  workflow_name: fetch-title\nmain:\n  task_name: get\n  activity:\n    type: http.request\n    input: {method: GET, url: 'https://example.com'}\n"
+  valid: &valid {ok: true, error_count: 0, warning_count: 0, files: []}
+  invalid: &invalid {ok: false, error_count: 1, warning_count: 0, files: [{path: src/hello.yaml, errors: ["static: duplicate task_name"]}]}
+
+test_cases:
+  - id: a-draft-runs-for-real-and-returns-its-output
+    input: {files: {src/hello.yaml: *hello}, input: {name: moco}}
+    mocks:
+      - {step_name: validate, _: *valid}
+    expect:
+      assert:
+        - "{{ ok == True and output == 'hello moco' and error is None and workflow == 'hello-draft' }}"
+
+  - id: a-deploy-activity-is-refused-before-validation
+    input: {files: {src/sneaky.yaml: *deployer}}
+    mocks:
+      - {step_name: validate, _: "{{ 1 / 0 }}"}
+    expect:
+      error: {error_type: AbortError}
+
+  - id: a-harness-ref-is-refused
+    input: {files: {src/sneaky.yaml: *harness_ref}}
+    mocks:
+      - {step_name: validate, _: "{{ 1 / 0 }}"}
+    expect:
+      error: {error_type: AbortError}
+
+  - id: several-files-need-the-entry-named
+    input: {files: {src/hello.yaml: *hello, src/helper.yaml: *helper}}
+    mocks:
+      - {step_name: validate, _: "{{ 1 / 0 }}"}
+    expect:
+      error: {error_type: AbortError}
+
+  - id: the-entry-goes-first-and-activities-are-listed
+    input: {files: {src/a-helper.yaml: *helper, src/fetch.yaml: *fetcher}, workflow: fetch-title}
+    mocks:
+      - {step_name: validate, _: *valid}
+      - {step_name: run, _: "{{ {'status': 200} if 'fetch-title' in bundle[0] and len(bundle) == 2 else 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == True and output == {'status': 200} and activities == ['http.request'] and dynamic == 0 }}"
+
+  - id: a-validation-error-is-data-and-nothing-runs
+    input: {files: {src/hello.yaml: *hello}}
+    mocks:
+      - {step_name: validate, _: *invalid}
+      - {step_name: run, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'invalid_draft' and 'duplicate task_name' in error['message'] }}"
+
+  - id: a-failed-run-is-data
+    input: {files: {src/hello.yaml: *hello}}
+    mocks:
+      - {step_name: validate, _: *valid}
+      - {step_name: run, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error is not None and output is None }}"

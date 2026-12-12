@@ -21,6 +21,7 @@
 #   current_time      builtin.now     none           auto
 #   moco_search       platform        none           auto        (toolset moco-platform, §6.9.13)
 #   moco_describe     platform        none           auto
+#   moco_assess       platform        none           auto        (toolset moco-solve: a plan's steps vs the catalog, §6.17.7)
 #   moco_run_activity platform        per target     per target  (tool-platform resolve)
 #   moco_run_workflow platform        per target     per target
 #
@@ -263,6 +264,42 @@ context:
       toolsets: [moco-platform]
       deprecated_by: null
 
+    - name: moco_assess
+      title: Check a plan against the moco platform
+      description: >-
+        Before doing anything that takes more than one tool call, list the steps and the activity
+        type or <package>/<workflow_name> each would use (from moco_search), or `expression` for a
+        pure data step. Returns VERDICT: FEASIBLE, FEASIBLE_WITH_GAPS or NOT_FEASIBLE, and per step
+        whether it is reachable, outside this agent's tier, or missing, with its side effects.
+      parameters:
+        type: object
+        properties:
+          steps:
+            type: array
+            description: "1-12 steps, in order."
+            items:
+              type: object
+              properties:
+                need: {type: string, description: "What the step does, in a few words."}
+                candidate: {type: string, description: "An activity type, <package>/<workflow_name>, or expression."}
+                optional: {type: boolean, description: "True when the request still works without this step."}
+              required: [need, candidate]
+        required: [steps]
+      binding: {builtin: {module: platform, mode: assess}}
+      policy: *read_policy
+      schema_version: 1
+      version: 1
+      scope: shared
+      origin: builtin
+      status: enabled
+      examples: [{args: {steps: [{need: "fetch the page", candidate: http.request}, {need: "summarise it", candidate: openai.chat.completions}]}, note: "a two-step plan"}]
+      result: {schema: null, shape: null, max_chars: 6000, sources: null}
+      credential: {mode: none, secret_key: null, connect_hint: null}
+      execution: {timeout_sec: 30, mode: sync, retry: {max_attempts: 1}}
+      tags: [builtin, platform, assess, plan, feasible, capability]
+      toolsets: [moco-solve]
+      deprecated_by: null
+
     - name: moco_run_activity
       title: Run a moco activity
       description: >-
@@ -331,6 +368,18 @@ context:
       description: "The moco platform as tools: search, describe and run activities (by the agent's tier) and shared workflows."
       tools: [moco_search, moco_describe, moco_run_activity, moco_run_workflow]
       always_offer: [moco_search, moco_describe, moco_run_activity, moco_run_workflow]
+
+    # §6.17.7: the plan check, pinned for agents that solve multi-step requests, and
+    # knowledge_search pinned beside it: such an agent routes most turns to its tool loop,
+    # which must still cite the docs for a how-does-moco-work question (plan-20 G6). Its own
+    # toolset so pinning does not take selector slots from every moco-platform agent
+    # (pinned tools count towards max_selected).
+    - schema_version: 1
+      name: moco-solve
+      scope: shared
+      description: "Plan checking for multi-step requests: moco_assess (use with moco-platform), plus knowledge_search pinned so a do-anything agent can still cite the docs."
+      tools: [moco_assess, knowledge_search]
+      always_offer: [moco_assess, knowledge_search]
 
     - schema_version: 1
       name: harness-builtin

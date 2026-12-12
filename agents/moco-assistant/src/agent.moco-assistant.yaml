@@ -29,7 +29,7 @@ context:
   definition:
     agent_id: moco-assistant
     display_name: Moco Assistant
-    harness: ">=0.10 <3.0"
+    harness: ">=0.20 <3.0"
     persona_prompt: persona.moco
     models:
       inference:
@@ -45,9 +45,9 @@ context:
     router:
       # react by default (2026-12-03): an ambiguous turn goes to the tool loop, which can
       # search the docs (knowledge_search) AND search/run moco activities and shared
-      # workflows (moco-platform, design §6.9.13). Also what a degraded classifier picks.
+      # workflows (moco-platform, design §6.9.13). Also what a degraded decision model picks.
       default_profile: react
-      classifier: true
+      decision: true
       slash: {/rag: rag, /docs: rag, /tools: react, /claude: claude, /memory: memory, /build: builder}
     profiles: [chat, rag, react, memory, claude, builder]
     toolsets: [harness-builtin, moco-platform]

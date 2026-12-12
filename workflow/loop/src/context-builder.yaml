@@ -29,7 +29,7 @@
 #   episodes         memory_recall.episodes items                           item
 #   summary          conversation.summary                                   whole
 # A provider with no data yields no block (F9), so a definition may list providers
-# whose data does not exist yet (memory before phase 2, jobs before phase 3).
+# whose data may not exist (memory turned off, no jobs).
 #
 # BUDGET (§6.6.3): estimate chars / 4. Required blocks always go in; then, in priority
 # order, a `whole` block goes in if it fits, an `item` block takes the longest prefix

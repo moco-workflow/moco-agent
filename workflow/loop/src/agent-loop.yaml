@@ -43,8 +43,8 @@
 #               the first call needing approval suspends (kind tool_call) and other
 #               approval calls are dropped the same way. Less than min_step_sec left
 #               before a step → answering.
-#   answering   the forced final call: no tools offered (`tool_choice` must be a
-#               literal, F37, so the tools are omitted instead), forced_final note,
+#   answering   the forced final call: no tools offered (omitted rather than
+#               `tool_choice: none`), forced_final note,
 #               max_tokens ≤ answering_max_tokens. On failure: the last assistant
 #               text, else a fixed message (F14).
 #   resuming    resume {pending_action, decision, feedback, approval_token}: restore
@@ -112,7 +112,7 @@ context:
   retrieved: {}
   screened: {}
   checked: {}
-  usage: {llm_calls: 0, classifier_calls: 0, tool_calls: 0, tokens_in: 0, tokens_out: 0, elapsed_ms: 0}
+  usage: {llm_calls: 0, decision_calls: 0, tool_calls: 0, tokens_in: 0, tokens_out: 0, elapsed_ms: 0}
   trace: {steps: []}
   ungrounded_note: "_Note: I could not fully verify this answer against the sources._"
   # Tools (phase 2).
@@ -284,7 +284,7 @@ main:
                          .replace('{searched}', ', '.join(searched) or 'the sources')
                          .replace('{catalog}', _catalog) + _claude) if declined else answer }}
                 - usage: >-
-                    {{ dict(usage, classifier_calls=usage['classifier_calls']
+                    {{ dict(usage, decision_calls=usage['decision_calls']
                                    + (len(retrieved.get('passages') or []) if wanted and not screened.get('degraded', True) else 0)) }}
                 - trace: >-
                     {{ dict(trace, steps=trace['steps'] + [{'state': 'retrieving', 'searched': searched,
@@ -433,7 +433,7 @@ main:
                          if _grounding == 'tool_results' else
                        [{'title': p.get('title'), 'url': p.get('url'), 'source': p.get('source'), 'n': p.get('n')}
                         for n in _cited for p in passages if p.get('n') == n and p.get('action') != 'replace'] }}
-                - usage: "{{ dict(usage, classifier_calls=usage['classifier_calls'] + (1 if checked.get('decided_by') == 'system_one' else 0), elapsed_ms=int((now() - started_at).total_seconds() * 1000)) }}"
+                - usage: "{{ dict(usage, decision_calls=usage['decision_calls'] + (1 if checked.get('decided_by') == 'system_one' else 0), elapsed_ms=int((now() - started_at).total_seconds() * 1000)) }}"
                 # An async tool started a job (§6.9.9): the session starts it in finalizing.
                 - status: "{{ 'async_started' if status == 'ok' and isinstance(job_request, dict) else status }}"
                 - trace: >-
@@ -495,7 +495,7 @@ main:
                                                  for n in (policy.get('needs_credential') or []))
                                      + '. Tell the user how, if one of them is what they need.'}]
                         if policy.get('needs_credential') else []) }}
-                - usage: "{{ dict(usage, classifier_calls=usage['classifier_calls'] + (1 if selection.get('decided_by') == 'system_one' else 0)) }}"
+                - usage: "{{ dict(usage, decision_calls=usage['decision_calls'] + (1 if selection.get('decided_by') == 'system_one' else 0)) }}"
                 - trace: >-
                     {{ dict(trace, steps=trace['steps'] + [{'state': 'selecting', 'toolsets': wanted_toolsets,
                          'offerable': [t.get('name') for t in offerable],

@@ -8,7 +8,7 @@
 #   exchanges: [{user, assistant}], {kind: chat, messages, response_format: json_object,
 #   kinds, hints, max_items           schema}
 #
-# Decision role. memory-curator calls it only for exchanges the gate kept that did
+# Utility role. memory-curator calls it only for exchanges the gate kept that did
 # NOT repeat a remembered item (pre-match), so most batches never reach it. Reply:
 #   {"items": [{"kind", "title", "text", "tags"}]}   at most max_items (5)
 # The exchanges are conversation content: fenced as data. The curator still

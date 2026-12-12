@@ -245,7 +245,7 @@ test_groups:
             - "{{ [m['content'] for m in compaction_exchanges] == ['a', 'b'] }}"
             # An existing title is kept.
             - "{{ title == 'first question' }}"
-            - "{{ meta_patch['usage'] == {'turns': 1, 'llm_calls': 1, 'classifier_calls': 0, 'tool_calls': 0, 'tokens_in': 20, 'tokens_out': 5} }}"
+            - "{{ meta_patch['usage'] == {'turns': 1, 'llm_calls': 1, 'decision_calls': 0, 'tool_calls': 0, 'tokens_in': 20, 'tokens_out': 5} }}"
             - "{{ meta_patch['config_version'] == 'd0.1.0+a0.1.0' }}"
             - "{{ {k: v for k, v in answer_event.items() if k != 'timing'} == {'message_id': 'm3', 'session_id': 's1', 'turn': 3, 'status': 'ok', 'answer': 'a3', 'sources': [], 'route': 'chat', 'setup': None} }}"
             # M4 timings: sent 09:59:59.5 -> received 10:00:00 = 500ms in the buffer.
@@ -377,6 +377,7 @@ test_groups:
         expect:
           assert:
             - "{{ turn_answer == 'Which deployment?' and turn_status == 'needs_approval' }}"
+            - "{{ turn_entries[1]['pending_kind'] == 'user_input' and turn_entries[0].get('pending_kind') is None }}"
 
   # ── end-turn ────────────────────────────────────────────────────────────
   - step_name: end-turn

@@ -1,0 +1,25 @@
+test_type: integration-test
+
+# evolve.request (design §6.17.7 rung 4): resolves the calling agent's config and files the
+# request through capability-request (mocked by task name). Outside an agent it refuses.
+
+wfspec:
+  name: evolve.request
+
+test_cases:
+  - id: the-request-reaches-the-owner-with-the-agents-config
+    input: {title: "Post to Slack", problem: "No Slack activity.", activity_type: slack.post_message, side_effects: external, caller_agent_id: pa}
+    mocks:
+      - {step_name: resolve-config, _: {ok: true, data: {config: {access: {admin_user_ids: [x]}}}}}
+      - step_name: file
+        _: "{{ {'ok': True, 'data': {'request': {'slug': 'slack-post-message', 'votes': 1}, 'created': True, 'voted': False}} if cfg == {'access': {'admin_user_ids': ['x']}} else 1 / 0 }}"
+    expect:
+      assert:
+        - "{{ ok == True and created == True and request['slug'] == 'slack-post-message' and error is None }}"
+
+  - id: outside-an-agent-it-refuses
+    input: {title: t, problem: p}
+    mocks:
+      - {step_name: resolve-config, _: "{{ 1 / 0 }}"}
+    expect:
+      error: {error_type: AbortError}

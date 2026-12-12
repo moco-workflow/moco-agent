@@ -7,7 +7,7 @@
 #                                            regressions, error}], skipped: [agent_id]}, error}
 #
 # Started by its schedule (agent-harness.eval, installed PAUSED by agent-schedules) or
-# by an admin. Lists the deployed agents, resolves each config sequentially (F52),
+# by an admin. Lists the deployed agents, resolves each config (in parallel),
 # and runs eval-run for every agent with `evolution.eval.enabled: true`, with that
 # config -- the schedule's creator, the deploying admin, is the admin eval-store
 # requires. One agent failing is reported, not raised.
@@ -56,7 +56,7 @@ main:
       loop:
         in: "{{ agent_ids }}"
         foreach: eval_aid
-        execute_mode: sequential
+        execute_mode: parallel
         do:
           task_name: resolve-agent-config
           workflow:

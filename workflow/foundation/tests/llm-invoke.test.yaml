@@ -19,8 +19,8 @@ test_data:
       apikey_secret_key: "global/DEMO_DEEPSEEK_APIKEY"
       max_tokens: 1200
       temperature: 0.2
-    decision: null
-    decision_default_max_tokens: 600
+    utility: null
+    utility_default_max_tokens: 600
   models_fb: &models_fb
     inference:
       provider: deepseek
@@ -61,8 +61,9 @@ test_cases:
         - "{{ data['tool_calls'] == [] }}"
         - "{{ data['model'] == 'deepseek-v4-pro' }}"
         - "{{ data['parsed'] is None }}"
-        # Estimated from characters, and says so.
+        # No usage reported: estimated from characters, and says so.
         - "{{ data['usage']['estimated'] == True }}"
+        - "{{ data['finish_reason'] is None }}"
         - "{{ data['usage']['role'] == 'inference' }}"
         - "{{ data['usage']['tokens_out'] == 1 }}"
         - "{{ isinstance(data['elapsed_ms'], int) }}"
@@ -82,10 +83,47 @@ test_cases:
         - "{{ data['content'] == '' }}"
         - "{{ data['tool_calls'][0]['function']['name'] == 'lookup' }}"
 
+  # ── Usage (P20): real when every completed request reported it ──────────
+  - id: reported-usage-is-used-and-not-estimated
+    input: {mode: chat, role: inference, models: *models, messages: *messages}
+    mocks:
+      - step_name: call-model
+        _: {role: assistant, content: "pong", finish_reason: stop, usage: {prompt_tokens: 21, completion_tokens: 4, total_tokens: 25}}
+    expect:
+      assert:
+        - "{{ data['usage']['estimated'] == False }}"
+        - "{{ data['usage']['tokens_in'] == 21 and data['usage']['tokens_out'] == 4 }}"
+        - "{{ data['finish_reason'] == 'stop' }}"
+
+  # The failed primary reports nothing; only the fallback's usage counts.
+  - id: a-failed-request-adds-no-usage-to-the-real-counts
+    input: {mode: chat, role: inference, models: *models_fb, messages: *messages}
+    mocks:
+      - step_name: call-model
+        _: {result: error, error_type: ActivityError, error_message: "activity StartToClose timeout"}
+      - step_name: call-fallback-model
+        _: {content: "fb", finish_reason: stop, usage: {prompt_tokens: 30, completion_tokens: 2, total_tokens: 32}}
+    expect:
+      assert:
+        - "{{ data['usage']['estimated'] == False and data['usage']['calls'] == 2 }}"
+        - "{{ data['usage']['tokens_in'] == 30 and data['usage']['tokens_out'] == 2 }}"
+
+  # One completed request without usage: the whole call falls back to the estimate.
+  - id: a-request-without-usage-makes-the-call-estimated
+    input: {mode: chat, role: utility, models: *models, messages: *messages, schema: *rq_schema}
+    mocks:
+      - step_name: call-model
+        _: {content: "{\"query\": \"x\"}", usage: {prompt_tokens: 21, completion_tokens: 4, total_tokens: 25}}
+      - step_name: repair-model
+        _: {content: "{\"rewritten_query\": \"fixed\"}"}
+    expect:
+      assert:
+        - "{{ data['usage']['estimated'] == True and data['usage']['calls'] == 2 }}"
+
   # ── Role resolution (S13) ───────────────────────────────────────────────
-  # decision: null resolves to the inference model with the low max_tokens.
-  - id: the-decision-role-aliases-inference-with-a-low-max-tokens
-    input: {mode: chat, role: decision, models: *models, messages: *messages}
+  # utility: null resolves to the inference model with the low max_tokens.
+  - id: the-utility-role-aliases-inference-with-a-low-max-tokens
+    input: {mode: chat, role: utility, models: *models, messages: *messages}
     mocks:
       - step_name: call-model
         _: {content: "ok"}
@@ -93,16 +131,16 @@ test_cases:
       assert:
         - "{{ data['model'] == 'deepseek-v4-pro' }}"
         - "{{ data['usage']['max_tokens'] == 600 }}"
-        - "{{ data['usage']['role'] == 'decision' }}"
+        - "{{ data['usage']['role'] == 'utility' }}"
 
-  - id: a-configured-decision-model-is-used-as-is
+  - id: a-configured-utility-model-is-used-as-is
     input:
       mode: chat
-      role: decision
+      role: utility
       messages: *messages
       models:
         inference: {model: big, apikey_secret_key: K, max_tokens: 1200}
-        decision: {model: small, apikey_secret_key: K, max_tokens: 300}
+        utility: {model: small, apikey_secret_key: K, max_tokens: 300}
     mocks:
       - step_name: call-model
         _: {content: "ok"}
@@ -207,13 +245,21 @@ test_cases:
         - "{{ ok == False }}"
         - "{{ error['code'] == 'invalid_input' }}"
 
-  - id: tool-choice-is-refused-until-phase-2
-    input: {mode: chat, role: inference, models: *models, messages: *messages, tool_choice: none}
+  # P20 resolved: tool_choice reaches the activity as an expression.
+  - id: tool-choice-is-accepted
+    input: {mode: chat, role: inference, models: *models, messages: *messages, tool_choice: required}
+    mocks:
+      - step_name: call-model
+        _:
+          role: assistant
+          content: null
+          finish_reason: tool_calls
+          tool_calls:
+            - {id: c1, type: function, function: {name: lookup, arguments: "{}"}}
     expect:
       assert:
-        - "{{ ok == False }}"
-        - "{{ error['code'] == 'invalid_input' }}"
-        - "{{ 'phase 2' in error['message'] }}"
+        - "{{ ok == True }}"
+        - "{{ data['finish_reason'] == 'tool_calls' }}"
 
   # Misconfiguration and bugs raise (§11.2).
   - id: a-role-with-no-model-configured-raises
@@ -224,11 +270,11 @@ test_cases:
         error_message: "llm-invoke: role 'inference' has no model configured (models.inference)"
 
   - id: an-unknown-role-raises
-    input: {mode: chat, role: classifier, models: *models, messages: *messages}
+    input: {mode: chat, role: decision, models: *models, messages: *messages}
     expect:
       error:
         error_type: AbortError
-        error_message: "llm-invoke: unknown role 'classifier'. Must be one of: inference, decision"
+        error_message: "llm-invoke: unknown role 'decision'. Must be one of: inference, utility"
 
   - id: an-unknown-mode-raises
     input: {mode: stream, role: inference, models: *models, messages: *messages}
@@ -239,7 +285,7 @@ test_cases:
 
   # ── schema: parse, validate, one repair (plan-02 step 3) ────────────────
   - id: a-reply-matching-the-schema-is-parsed
-    input: {mode: chat, role: decision, models: *models, messages: *messages, schema: *rq_schema}
+    input: {mode: chat, role: utility, models: *models, messages: *messages, schema: *rq_schema}
     mocks:
       - step_name: call-model
         _: {content: "{\"rewritten_query\": \"moco retry policy\"}"}
@@ -249,7 +295,7 @@ test_cases:
         - "{{ data['repaired'] == False and data['usage']['calls'] == 1 }}"
 
   - id: a-json-code-fence-is-tolerated
-    input: {mode: chat, role: decision, models: *models, messages: *messages, schema: *rq_schema}
+    input: {mode: chat, role: utility, models: *models, messages: *messages, schema: *rq_schema}
     mocks:
       - step_name: call-model
         _: {content: "```json\n{\"rewritten_query\": \"x\"}\n```"}
@@ -258,7 +304,7 @@ test_cases:
         - "{{ data['parsed'] == {'rewritten_query': 'x'} and data['repaired'] == False }}"
 
   - id: an-invalid-reply-gets-one-repair-that-succeeds
-    input: {mode: chat, role: decision, models: *models, messages: *messages, schema: *rq_schema}
+    input: {mode: chat, role: utility, models: *models, messages: *messages, schema: *rq_schema}
     mocks:
       - step_name: call-model
         _: {content: "{\"query\": \"x\"}"}
@@ -271,7 +317,7 @@ test_cases:
         - "{{ data['usage']['calls'] == 2 }}"
 
   - id: a-failed-repair-is-invalid-json-with-the-errors
-    input: {mode: chat, role: decision, models: *models, messages: *messages, schema: *rq_schema}
+    input: {mode: chat, role: utility, models: *models, messages: *messages, schema: *rq_schema}
     mocks:
       - step_name: call-model
         _: {content: "not json at all"}
@@ -285,7 +331,7 @@ test_cases:
         - "{{ '$.rewritten_query: shorter than 1' in error['message'] and '$.extra: not allowed' in error['message'] }}"
 
   - id: the-schema-subset-checks-nested-types-enums-and-ranges
-    input: {mode: chat, role: decision, models: *models, messages: *messages, schema: *nested_schema}
+    input: {mode: chat, role: utility, models: *models, messages: *messages, schema: *nested_schema}
     mocks:
       - step_name: call-model
         _: {content: "{\"nouls\": {\"q\": 1.5}, \"choices\": {\"route\": \"profile_9\"}, \"scores\": {\"a\": true}}"}
@@ -345,7 +391,7 @@ test_cases:
 
   # ── render_and_chat (plan-02 step 5) ────────────────────────────────────
   - id: render-and-chat-uses-the-prompts-messages-and-schema
-    input: {mode: render_and_chat, role: decision, models: *models, prompt: rewrite, variables: {message: "and that?"}, resolved_refs: {rewrite: {wfspec: agent-harness-prompts/prompt.rewrite, version: "0.2.1"}}}
+    input: {mode: render_and_chat, role: utility, models: *models, prompt: rewrite, variables: {message: "and that?"}, resolved_refs: {rewrite: {wfspec: agent-harness-prompts/prompt.rewrite, version: "0.2.1"}}}
     mocks:
       - step_name: render-prompt
         _:
@@ -364,7 +410,7 @@ test_cases:
         - "{{ data['prompt_version'] == '0.2.1' }}"
 
   - id: render-and-chat-refuses-a-question-set
-    input: {mode: render_and_chat, role: decision, models: *models, prompt: route}
+    input: {mode: render_and_chat, role: utility, models: *models, prompt: route}
     mocks:
       - step_name: render-prompt
         _: {ok: true, data: {kind: system_one, questions: {}}}

@@ -23,8 +23,8 @@
 # (by id) whose resolved config.knowledge.sources lists it, with that config -- the
 # schedule's creator, the deploying admin, is that agent's admin through
 # admin_user_ids or as a namespace admin (F48). A source no agent lists is skipped
-# (`unused`): nothing reads it. Agent configs are resolved only when something is due,
-# sequentially (F52).
+# (`unused`): nothing reads it. Agent configs are resolved (in parallel) only when
+# something is due.
 #
 # PRIVATE sources are not refreshed here: a user's `<uid>:agent-harness` namespace
 # cannot be listed by another user (F51). Their owner refreshes them (agent-admin
@@ -115,9 +115,7 @@ main:
       loop:
         in: "{{ agent_ids }}"
         foreach: refresh_aid
-        # Sequential (F52): parallel iterations whose inline child starts the same
-        # sync grandchild (agent-registry's package-catalog) collide on its workflow id.
-        execute_mode: sequential
+        execute_mode: parallel
         do:
           task_name: resolve-agent-config
           workflow:

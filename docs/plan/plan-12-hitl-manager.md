@@ -84,7 +84,8 @@ resolve_pending`) is with plan-16's pending area.
 - Only one action may be open; `ask_user` takes precedence over tool approval in the same step
   (plan-11, F20).
 - The janitor must never touch rows of live sessions (P15). It checks `meta.status: retired`
-  first.
+  first. (Platform compare-and-set now exists; this row keeps the single-writer rule because only
+  the session entity writes it while the session lives.)
 - **Yolo mode (F81, design §6.11.1)** skips the approval instead of opening one:
   `config.hitl.yolo_active` makes `tool-executor authorise` approve, so no `tool_call` action is
   opened. An action that is already open is not auto-resolved, and `user_input` / `plan_review`

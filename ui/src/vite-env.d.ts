@@ -52,9 +52,9 @@ interface ImportMetaEnv {
   readonly VITE_API_BASE_URL?: string;
 
   /**
-   * Default `execute_mode` for workflow calls outside the chat (Settings,
-   * knowledge, lookups). Unset = the server's default (`workflow`). Chat always
-   * runs as `workflow` regardless.
+   * Default `execute_mode` for workflow calls outside the chat and agent-admin
+   * (the secrets page). Unset = the server's default (`workflow`). Chat and every
+   * agent-admin call always run as `workflow` regardless (ADMIN_EXECUTE_OPTIONS).
    */
   readonly VITE_EXECUTE_MODE?: 'in-memory' | 'standalone-activity' | 'workflow';
   /**

@@ -39,16 +39,18 @@ context:
         max_tokens: 1200
         temperature: 0.2
         fallback_model:
-      # Optional alias (S13): null resolves to `inference` with a low max_tokens.
-      decision:
-      decision_default_max_tokens: 600
+      # utility: short text (rewrites, summaries, titles, memory extraction) and the
+      # decision model's LLM fallback. Optional alias (S13): null resolves to `inference`
+      # with a low max_tokens.
+      utility:
+      utility_default_max_tokens: 600
       # System One, self-hosted (moco-systemone; catalog provider laya). Only `decide`
-      # reads it. The classifier is OFF until an endpoint is stated (F70): set
+      # reads it. The decision model is OFF until an endpoint is stated (F70): set
       # base_url, or worker_default: true to use the worker's TYPESAFE_DEFAULT_BASE_URL
       # (and TYPESAFE_DEFAULT_MODEL) -- an admin's statement that it names a
-      # self-hosted classifier. Left unstated, the activity would fall back to the
+      # self-hosted decision model. Left unstated, the activity would fall back to the
       # hosted TypeSafe API, which the harness never calls.
-      classifier:
+      decision:
         model:
         base_url:
         apikey_secret_key:
@@ -106,7 +108,7 @@ context:
     # ── decisions (§7.3): thresholds, agent tier only; tuned against labelled
     # sets (§18) before they are trusted ──────────────────────────────────
     decisions:
-      # PROVISIONAL until the plan-18 classifier evaluation: on local Laya the right
+      # PROVISIONAL until the plan-18 decision model evaluation: on local Laya the right
       # source scored 0.58 and the wrong one 0.49 (plan-09 §8).
       route:
         source_min_p: 0.55
@@ -122,7 +124,7 @@ context:
         # wrong 0.52, plan-05 §8). Only gates the "could not verify" note and curation.
         grounded_min_p: 0.5
         # PROVISIONAL, unmeasured: check_tool_call escalates an auto call to approval
-        # at this overreach probability (and always when the classifier is down).
+        # at this overreach probability (and always when the decision model is down).
         tool_escalate_p: 0.5
         # PROVISIONAL, unmeasured: check_input blocks at this injection / harmful
         # probability (only when guard.input_check is on; it fails open).
@@ -266,7 +268,7 @@ context:
 
     router:
       default_profile: chat
-      classifier: false
+      decision: false
 
     # ── self-evolution (§6.17, phase 4a: eval only) ──────────────────────────
     # eval.enabled: the nightly eval-run-all includes this agent. Cases live in the
@@ -296,32 +298,55 @@ context:
         apikey_secret_key: "MY_DEEPSEEK_APIKEY"
         models:
           - {id: deepseek-v4-pro, label: "DeepSeek v4 Pro", max_tokens: 1200, tools: true, json_mode: true, context_window: 128000}
-          - {id: deepseek-flash, label: "DeepSeek Flash", max_tokens: 1200, tools: true, json_mode: true, context_window: 128000}
+          - {id: deepseek-v4.1-flash, label: "DeepSeek v4.1 Flash", max_tokens: 1200, tools: true, json_mode: true, context_window: 128000}
       - id: openai
         kind: inference
         label: OpenAI
         base_urls: ["https://api.openai.com/v1"]
         apikey_secret_key: "MY_OPENAI_APIKEY"
         models:
-          - {id: gpt-4o, label: "GPT-4o", max_tokens: 1200, tools: true, json_mode: true, context_window: 128000}
-          - {id: gpt-4o-mini, label: "GPT-4o mini", max_tokens: 1200, tools: true, json_mode: true, context_window: 128000}
+          - {id: gpt-6.2-sol, label: "GPT-6.2 Sol", max_tokens: 1200, tools: true, json_mode: true, context_window: 1050000}
+          - {id: gpt-6.2-astra, label: "GPT-6.2 Astra", max_tokens: 1200, tools: true, json_mode: true, context_window: 1050000}
+          - {id: gpt-6-luna, label: "GPT-6 Luna", max_tokens: 1200, tools: true, json_mode: true, context_window: 1050000}
       - id: gemini
         kind: inference
         label: Google Gemini
         base_urls: ["https://generativelanguage.googleapis.com/v1beta/openai/"]
         apikey_secret_key: "MY_GEMINI_APIKEY"
         models:
-          - {id: gemini-2.5-flash, label: "Gemini 2.5 Flash", max_tokens: 1200, tools: true, json_mode: true, context_window: 1000000}
-          - {id: gemini-2.5-pro, label: "Gemini 2.5 Pro", max_tokens: 1200, tools: true, json_mode: true, context_window: 1000000}
+          - {id: gemini-4-carbon, label: "Gemini 4 Carbon", max_tokens: 1200, tools: true, json_mode: true, context_window: 1000000}
+          - {id: gemini-4-neon, label: "Gemini 4 Neon", max_tokens: 1200, tools: true, json_mode: true, context_window: 1000000}
+          - {id: gemini-3.8-flash, label: "Gemini 3.8 Flash", max_tokens: 1200, tools: true, json_mode: true, context_window: 1000000}
       - id: anthropic
         kind: inference
         label: "Anthropic (OpenAI-compatible)"
         base_urls: ["https://api.anthropic.com/v1"]
         apikey_secret_key: "MY_CLAUDE_APIKEY"
         models:
-          - {id: claude-opus-5, label: "Claude Opus 5", max_tokens: 1200, tools: true, json_mode: false, context_window: 1000000}
-          - {id: claude-sonnet-5, label: "Claude Sonnet 5", max_tokens: 1200, tools: true, json_mode: false, context_window: 1000000}
-          - {id: claude-haiku-4-5, label: "Claude Haiku 4.5", max_tokens: 1200, tools: true, json_mode: false, context_window: 200000}
+          - {id: claude-opus-5-5, label: "Claude Opus 5.5", max_tokens: 1200, tools: true, json_mode: false, context_window: 1000000}
+          - {id: claude-sonnet-5-5, label: "Claude Sonnet 5.5", max_tokens: 1200, tools: true, json_mode: false, context_window: 1000000}
+          - {id: claude-haiku-5-5, label: "Claude Haiku 5.5", max_tokens: 1200, tools: true, json_mode: false, context_window: 1000000}
+          - {id: claude-fable-5-2, label: "Claude Fable 5.2", max_tokens: 1200, tools: true, json_mode: false, context_window: 1000000}
+      # OpenCode Zen: the same models behind one OpenAI-compatible endpoint (opencode
+      # translates to each vendor's API). A model id may also sit under its vendor's
+      # provider: agent-config resolve tells them apart by the picked base_url/provider.
+      # Capability flags must match the vendor entry's (validate checks by model id).
+      # opencode-embed and opencode-systemone (below) share this provider's key.
+      - id: opencode
+        kind: inference
+        label: "OpenCode Zen"
+        base_urls: ["https://opencode.ai/inference/openai/v1"]
+        apikey_secret_key: "MY_OPENCODE_APIKEY"
+        models:
+          - {id: claude-opus-5-5, label: "Claude Opus 5.5", max_tokens: 1200, tools: true, json_mode: false, context_window: 1000000}
+          - {id: claude-sonnet-5-5, label: "Claude Sonnet 5.5", max_tokens: 1200, tools: true, json_mode: false, context_window: 1000000}
+          - {id: claude-haiku-5-5, label: "Claude Haiku 5.5", max_tokens: 1200, tools: true, json_mode: false, context_window: 1000000}
+          - {id: gpt-6.2-sol, label: "GPT-6.2 Sol", max_tokens: 1200, tools: true, json_mode: true, context_window: 1050000}
+          - {id: gpt-6-luna, label: "GPT-6 Luna", max_tokens: 1200, tools: true, json_mode: true, context_window: 1050000}
+          - {id: gemini-4-carbon, label: "Gemini 4 Carbon", max_tokens: 1200, tools: true, json_mode: true, context_window: 1000000}
+          - {id: gemini-4-neon, label: "Gemini 4 Neon", max_tokens: 1200, tools: true, json_mode: true, context_window: 1000000}
+          - {id: deepseek-v4-pro, label: "DeepSeek v4 Pro", max_tokens: 1200, tools: true, json_mode: true, context_window: 128000}
+          - {id: deepseek-v4.1-flash, label: "DeepSeek v4.1 Flash", max_tokens: 1200, tools: true, json_mode: true, context_window: 128000}
       - id: ollama-embed
         kind: embedding
         label: "Ollama (local)"
@@ -337,15 +362,43 @@ context:
         models:
           - {id: text-embedding-3-small, label: text-embedding-3-small, embed_dim: 1536}
           - {id: text-embedding-3-large, label: text-embedding-3-large, embed_dim: 3072}
+      - id: opencode-embed
+        kind: embedding
+        label: "OpenCode Zen"
+        base_urls: ["https://opencode.ai/inference/openai/v1"]
+        apikey_secret_key: "MY_OPENCODE_APIKEY"
+        # embed_dim sizes the pgvector table and opencode publishes none: only models
+        # whose default size is known (gemini-embedding-2, cohere-embed-v5-*, voyage-4*
+        # are left out; set one as a custom model with an explicit embed_dim).
+        models:
+          - {id: text-embedding-3-small, label: text-embedding-3-small, embed_dim: 1536}
+          - {id: text-embedding-3-large, label: text-embedding-3-large, embed_dim: 3072}
+          - {id: gemini-embedding-001, label: "Gemini Embedding 001", embed_dim: 3072}
+          - {id: codestral-embed, label: "Codestral Embed", embed_dim: 1536}
+          - {id: mistral-embed, label: "Mistral Embed", embed_dim: 1024}
+          - {id: qwen3-embedding-8b, label: "Qwen3 Embedding 8B", embed_dim: 4096}
+          - {id: bge-m3, label: "BGE M3", embed_dim: 1024}
       - id: moco-systemone
-        kind: classifier
+        kind: decision
         label: "Moco System One (self-hosted)"
         base_urls: ["http://mocopi-4:8002", "http://localhost:8002"]
         apikey_secret_key:
         models:
           - {id: qwen3:0.6b, label: qwen3:0.6b}
+      # Hosted System One behind opencode: typesafe_sdk appends /v1/systemone to the
+      # base_url. An admin's opt-in pick only -- the decision model default stays self-hosted.
+      - id: opencode-systemone
+        kind: decision
+        label: "OpenCode Zen System One (hosted)"
+        base_urls: ["https://opencode.ai/inference/systemone"]
+        apikey_secret_key: "MY_OPENCODE_APIKEY"
+        models:
+          - {id: jev-1.14, label: "Jev 1.14"}
+          - {id: jev-1.13, label: "Jev 1.13"}
+          - {id: gpt-6-luna-decision, label: "GPT-6 Luna Decision"}
+          - {id: gemini-decision-1, label: "Gemini Decision 1"}
       - id: typesafe
-        kind: classifier
+        kind: decision
         label: "TypeSafe System One"
         base_urls: ["https://api.typesafe.ai"]
         apikey_secret_key: MY_TYPESAFE_APIKEY

@@ -4,7 +4,7 @@
 # ================================================================================
 #
 # The dev-stage test agent. Phase 0 drove the walking skeleton with one `chat`
-# profile; phase 1 adds `rag` over `moco-docs` and turns the classifier on, so the
+# profile; phase 1 adds `rag` over `moco-docs` and turns the decision model on, so the
 # whole turn pipeline (router, context, retrieval, guard) runs. No tools, no
 # long-term memory. It is the agent tier of the
 # config (design §5.2): `agent-config resolve` merges it field by field over
@@ -25,7 +25,7 @@ context:
   definition:
     agent_id: skeleton
     display_name: Skeleton
-    harness: ">=0.1 <2.0"
+    harness: ">=0.20 <2.0"
     # Phase 0 has no prompt manager (plan-01), so the persona is inline text.
     # From phase 1 this becomes `persona_prompt: persona.<name>`.
     persona_text: >-
@@ -42,7 +42,7 @@ context:
         apikey_secret_key: MY_LLM_TOKEN
     router:
       default_profile: chat
-      classifier: true
+      decision: true
     profiles: [chat, rag]
     memory:
       short_term:

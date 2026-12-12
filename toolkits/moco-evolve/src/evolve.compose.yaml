@@ -1,0 +1,169 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# EVOLVE.COMPOSE — author a small workflow: the guide, then a checked draft (design §6.17.7)
+# ================================================================================
+# The solve ladder's rung 2 authoring aid for the native loop (the claude builder has the
+# devkit skills instead).
+#   no files   -> the DSL v2 authoring guide and a skeleton named `name` (read once per task)
+#   files      -> builtin.wfspec.validate plus the checks validation cannot make for a draft
+#                 that is meant to RUN or be KEPT: an `output` (else the run returns nothing),
+#                 inputs read but never declared, and for `keep: true` a header.metadata.tool
+#                 with description / parameters / side_effects, so the published package
+#                 becomes a tool. Each finding comes with the fix.
+# Pure apart from validate: it writes nothing and runs nothing. The guide is data
+# (`|literal`): its double braces are examples, not expressions.
+# ================================================================================
+
+header:
+  schema_version: 2.0.0
+  workflow_name: evolve.compose
+  metadata:
+    tool:
+      name: evolve_compose
+      description: >-
+        Help writing a moco workflow. Call it first WITHOUT files to get the DSL authoring guide
+        and a skeleton; then call it WITH files (path -> YAML text) to check a draft: validation
+        errors plus missing output, undeclared inputs and, with keep=true, the tool header a
+        published workflow needs. Fix every finding, then run the draft with evolve_run_draft.
+      parameters:
+        type: object
+        properties:
+          name: {type: string, description: "workflow_name for the skeleton: lowercase, digits, - (e.g. fetch-title)."}
+          files: {type: object, description: "path -> YAML text of the draft; omit to get the guide."}
+          keep: {type: boolean, description: "True when the draft will be published as a reusable tool."}
+      side_effects: none
+      timeout_sec: 60
+
+input:
+  name: ""
+  files: {}
+  keep: false
+  caller_agent_id:
+
+context:
+  name_pattern: "^[a-z][a-z0-9-]{1,62}$"
+  report: {}
+  findings: []
+  guide|literal: |-
+    MOCO WORKFLOW (DSL v2) -- the parts a small workflow needs.
+    Shape: a YAML document with `header`, optional `input` (declared inputs with defaults),
+    optional `context` (initial variables), `output` (the result, evaluated after main), `main`.
+      header: {schema_version: 2.0.0, workflow_name: my-flow}
+    Every node under `main` is a task: exactly ONE kind key plus optional task_name, skip_if,
+    output, on_error. Several tasks in order: `main: {tasks: [task, task, ...]}`.
+    EXPRESSIONS: Python inside "{{ ... }}". A value that is exactly one {{ }} keeps its type
+    (list, dict, number); anything else is string interpolation. Quote every value that starts
+    with {{. Read variables by name; inputs are variables. No lambdas stored in variables.
+    Available: len, str, int, float, round, sorted, min, max, sum, any, all, json, re, now(), yaml.
+    KINDS
+      set:       a list of {name: value}:   - set: [{total: "{{ a + b }}"}]
+                 a `_name` is task-local scratch; a later task must read a plain name.
+      activity:  {type: http.request, input: {...}, options: {retry_policy: {max_attempts: 2, timeout_sec: 60}}}
+                 the raw result is `_`; keep it with  output: {set: [{page: "{{ _ }}"}]}
+                 or  output: {data: "{{ _['json'] }}", as: page}
+      branches:  - if: "{{ x > 1 }}"  do: {task}   - elif: ...   - else:  do: {task}
+      switch:    {value: "{{ kind }}", cases: [{match: a, do: {task}}, {match: [b, c], do: {task}}], default: {task}}
+      loop:      {in: "{{ items }}", foreach: item, index: i, do: {task}}  (+ execute_mode: parallel)
+                 its result is the list of each iteration's result; keep it with output: {as: results}
+      workflow:  {ref: "<package>/<workflow_name>", mode: sync, input: {...}}  run a deployed workflow
+      raise:     {if: "{{ bad }}", type: error, error_type: ValidationError, message: "..."}
+    ERRORS: on_error: {catch: true} turns a task failure into data (`_` holds error_type,
+    error_message); without it the workflow fails.
+    COMMON ACTIVITIES (check inputs with moco_describe; never guess a field)
+      http.request: {method: GET, url: "...", headers: {}, params: {}, json_data: {}, output_json: true,
+                     raise_for_status: true}  -> {status_code, is_success, headers, json | text}
+      openai.chat.completions: {apikey_secret_key: <a secret NAME the user stored, never a key>,
+                     messages: [{role: system, content: ...}, {role: user, content: ...}], max_tokens: 400}
+                     (base_url / model_name default to the worker's) -> {content, ...}
+    SECRETS: pass secret NAMES (*_secret_key fields), never values.
+    A WORKFLOW YOU KEEP (published as a tool) also declares, under header.metadata:
+      tool: {name: snake_case_name, description: "what it does, for a model",
+             parameters: {type: object, properties: {url: {type: string, description: ...}}, required: [url]},
+             side_effects: none | read | write | external}
+    and its package (and main workflow_name) is named ax-<agent id>-<name>.
+  skeleton_template|literal: |-
+    header:
+      schema_version: 2.0.0
+      workflow_name: NAME
+    input:
+      url: https://example.com
+    output: "{{ result }}"
+    main:
+      tasks:
+        - task_name: fetch
+          activity:
+            type: http.request
+            input: {method: GET, url: "{{ url }}", raise_for_status: true}
+            options: {retry_policy: {max_attempts: 2, timeout_sec: 60}}
+          output:
+            set:
+              - page: "{{ _.get('text') or '' }}"
+        - task_name: shape
+          set:
+            - result: "{{ {'length': len(page)} }}"
+
+output:
+  mode: "{{ 'guide' if not src_files else 'check' }}"
+  guide: "{{ guide if not src_files else None }}"
+  skeleton: "{{ skeleton }}"
+  ok: "{{ bool(src_files) and report.get('ok') is True and not findings }}"
+  errors: "{{ [{'path': f.get('path'), 'errors': f.get('errors')} for f in (report.get('files') or []) if f.get('errors')] }}"
+  findings: "{{ findings }}"
+
+main:
+  tasks:
+    - task_name: plan
+      set:
+        - _files: "{{ {str(k): str(v) for k, v in (files or {}).items()} if isinstance(files, dict) else {} }}"
+        - src_files: "{{ {k: v for k, v in sorted(_files.items()) if k.lower().endswith(('.yaml', '.yml')) and not k.lower().endswith(('.test.yaml', '.test.yml'))} }}"
+        - _nm: "{{ str(name or '').strip() }}"
+        - skeleton: >-
+            {{ skeleton_template.replace('NAME', ('ax-' + str(caller_agent_id) + '-' + _nm if keep and caller_agent_id and not _nm.startswith('ax-') else _nm) or 'my-flow')
+               if not src_files else None }}
+
+    - task_name: validate
+      skip_if: "{{ not src_files }}"
+      activity:
+        type: builtin.wfspec.validate
+        input:
+          files: "{{ src_files }}"
+      output:
+        set:
+          - report: "{{ _ or {} }}"
+
+    # What validation does not check: per document, parsed (an unparsable one is already a
+    # validation error, so it is skipped here).
+    - task_name: check-draft
+      skip_if: "{{ not src_files }}"
+      set:
+        - _docs: >-
+            {{ [(k, d) for k, v in src_files.items()
+                for d in [yaml.safe_load(v) if re.search(r'(?m)^header:', v) else None]
+                if isinstance(d, dict)] }}
+        - _prefix: "{{ 'ax-' + str(caller_agent_id) + '-' if caller_agent_id else '' }}"
+        - findings: >-
+            {{ [f for k, d in _docs
+                  for _h in [d.get('header') if isinstance(d.get('header'), dict) else {}]
+                  for _tool in [((_h.get('metadata') or {}).get('tool')) if isinstance(_h.get('metadata'), dict) else None]
+                  for _declared in [set((d.get('input') or {}).keys()) if isinstance(d.get('input'), dict) else set()]
+                  for f in [
+                    {'path': k, 'problem': 'workflow_name ' + str(_h.get('workflow_name')) + ' does not match ' + name_pattern,
+                     'fix': 'use lowercase letters, digits and -'}
+                      if not re.match(name_pattern, str(_h.get('workflow_name') or '')) else None,
+                    {'path': k, 'problem': 'no top-level output: a run returns nothing',
+                     'fix': 'add  output: "' + chr(123) * 2 + ' result ' + chr(125) * 2 + '"  (or a mapping) reading the variables you set'}
+                      if 'output' not in d else None,
+                    {'path': k, 'problem': 'keep=true but header.metadata.tool is missing',
+                     'fix': 'add header.metadata.tool {name, description, parameters (JSON schema object), side_effects}'}
+                      if keep and len(_docs) >= 1 and k == _docs[0][0] and not isinstance(_tool, dict) else None,
+                    {'path': k, 'problem': 'header.metadata.tool needs ' + ', '.join(m for m in ['description', 'parameters', 'side_effects'] if not _tool.get(m)),
+                     'fix': 'side_effects is none, read, write or external; parameters is {type: object, properties: {...}}'}
+                      if isinstance(_tool, dict) and any(not _tool.get(m) for m in ['description', 'parameters', 'side_effects']) else None,
+                    {'path': k, 'problem': 'keep=true: the package and main workflow_name must start with ' + _prefix,
+                     'fix': 'rename workflow_name to ' + _prefix + '<name>'}
+                      if keep and _prefix and k == _docs[0][0] and not str(_h.get('workflow_name') or '').startswith(_prefix) else None,
+                    {'path': k, 'problem': 'parameters name inputs the workflow does not declare: ' + ', '.join(sorted(set(((_tool or {}).get('parameters') or {}).get('properties', {}).keys()) - _declared)),
+                     'fix': 'declare each one under input: with a default'}
+                      if isinstance(_tool, dict) and isinstance(_tool.get('parameters'), dict)
+                         and set((_tool['parameters'].get('properties') or {}).keys()) - _declared else None,
+                  ] if f is not None] }}

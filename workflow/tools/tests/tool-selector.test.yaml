@@ -2,7 +2,7 @@ test_type: integration-test
 
 # tool-selector (plan-10 step 6, design §6.9.8): pinned tools count toward the max;
 # at or under the max after the pre-filter → no System One call; nothing above the
-# threshold → top 2; the classifier down → pre-filter order. `decide-tools` is
+# threshold → top 2; the decision model down → pre-filter order. `decide-tools` is
 # mocked as the whole decide call (its envelope), so the "{{ 1 / 0 }}" mock is the
 # sentinel proving System One was NOT asked.
 
@@ -75,14 +75,14 @@ test_cases:
       assert:
         - "{{ data['decided_by'] == 'threshold_fallback' and data['selected'] == ['k8s_logs', 'k8s_pods'] }}"
 
-  - id: the-classifier-down-falls-back-to-prefilter-order
+  - id: the-decision-model-down-falls-back-to-prefilter-order
     input: {rewritten_query: "pods", offerable: [*pods, *deploy, *logs, *jira], max_selected: 2}
     mocks:
       - step_name: decide-tools
         _: {ok: false, error: {code: unavailable, message: down, retryable: true}}
     expect:
       assert:
-        - "{{ data['decided_by'] == 'classifier_down' and data['selected'] == ['k8s_pods', 'jira_search'] }}"
+        - "{{ data['decided_by'] == 'decision_down' and data['selected'] == ['k8s_pods', 'jira_search'] }}"
 
   - id: the-threshold-comes-from-config
     input: {rewritten_query: "x", offerable: [*pods, *deploy, *logs], max_selected: 2, config: {decisions: {tools: {select_min_p: 0.8}}}}

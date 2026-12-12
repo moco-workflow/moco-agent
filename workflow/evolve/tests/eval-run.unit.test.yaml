@@ -36,6 +36,29 @@ test_groups:
             - "{{ [j['question'] for j in judge_items] == ['retries?', 'thin?', 'quantum?', 'kafka v9?'] }}"
             - "{{ judge_items[0]['keywords'] == ['retry_policy', 'backoff'] }}"
 
+      # plan-20 G6: what the turn DID (route, status, the pending tool), not what it cited.
+      - id: tool-and-build-cases-are-scored-by-what-the-turn-did
+        input:
+          proceed: true
+          picked:
+            - {id: compose, kind: tool, q: "fetch a page title", route: react, statuses: [needs_approval, ok], keywords: [evolve_run_draft]}
+            - {id: wrong-tool, kind: tool, q: "fetch a page title", statuses: [needs_approval], keywords: [evolve_run_draft]}
+            - {id: rung4, kind: tool, q: "send sms", keywords: [request]}
+            - {id: build, kind: build, q: "/build a poller"}
+            - {id: no-build, kind: build, q: "/build a poller"}
+          turns:
+            - {status: needs_approval, answer: "I need your approval", route: react, sources: [], pending_action: {kind: tool_call, summary: "Run evolve_run_draft with {...}"}}
+            - {status: needs_approval, answer: "I need your approval", route: react, sources: [], pending_action: {kind: tool_call, summary: "Run moco_run_activity with {...}"}}
+            - {status: ok, answer: "SMS is missing; I filed a request.", route: react, sources: []}
+            - {status: async_started, answer: "I will plan this", route: builder, sources: []}
+            - {status: ok, answer: "Here is some YAML", route: react, sources: []}
+        expect:
+          assert:
+            - "{{ [s['ok'] for s in scored] == [True, False, True, True, False] }}"
+            - "{{ scored[0]['keyword_coverage'] == 1.0 and scored[3]['keyword_coverage'] is None }}"
+            # Tool and build cases are not judged (no answer quality to judge).
+            - "{{ judge_items == [] }}"
+
       - id: a-declined-status-counts-as-a-decline
         input:
           proceed: true

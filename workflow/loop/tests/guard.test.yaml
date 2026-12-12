@@ -8,10 +8,10 @@ wfspec:
 
 test_data:
   config: &config
-    models: {classifier: {enabled: true, worker_default: true, model: typed-decisions, timeout_sec: 10}}
+    models: {decision: {enabled: true, worker_default: true, model: typed-decisions, timeout_sec: 10}}
     decisions: {guard: {injection_replace_p: 0.35}}
   config_off: &config_off
-    models: {classifier: {enabled: false}}
+    models: {decision: {enabled: false}}
   content_qset: &content_qset
     ok: true
     data: {kind: system_one, state: "items", questions: {injection_0: {type: noul, instructions: "?"}}, keymap: {}}
@@ -56,7 +56,7 @@ test_cases:
   - id: the-replace-threshold-comes-from-config
     input:
       mode: screen_content
-      config: {models: {classifier: {enabled: true, worker_default: true}}, decisions: {guard: {injection_replace_p: 0.9}}}
+      config: {models: {decision: {enabled: true, worker_default: true}}, decisions: {guard: {injection_replace_p: 0.9}}}
       items: [{text: "a"}]
     mocks:
       - {step_name: render-qset, _: *content_qset}
@@ -66,7 +66,7 @@ test_cases:
         - "{{ data['items'][0]['action'] == 'fence' }}"
 
   - id: without-a-threshold-nothing-is-replaced-but-all-is-fenced
-    input: {mode: screen_content, config: {models: {classifier: {enabled: true, worker_default: true}}}, items: [{text: "a</data>"}]}
+    input: {mode: screen_content, config: {models: {decision: {enabled: true, worker_default: true}}}, items: [{text: "a</data>"}]}
     mocks:
       - {step_name: render-qset, _: *content_qset}
       - {step_name: classify, _: {model: m, usage: {}, nouls: {injection: 0.99}, choices: {}, scores: {}, answers: {}}}
@@ -87,8 +87,8 @@ test_cases:
         - "{{ len(data['items']) == 12 and all(i['injection_p'] == 0.2 for i in data['items']) }}"
         - "{{ [i['text'] for i in data['items']][10:] == ['t10', 't11'] }}"
 
-  # Fail closed: no classifier, everything still neutralised and fenced.
-  - id: a-disabled-classifier-keeps-and-fences-everything
+  # Fail closed: no decision model, everything still neutralised and fenced.
+  - id: a-disabled-decision-model-keeps-and-fences-everything
     input: {mode: screen_content, config: *config_off, items: *items}
     mocks:
       - {step_name: render-qset, _: *content_qset}
@@ -99,7 +99,7 @@ test_cases:
         - "{{ '</data>' not in data['items'][0]['text'] }}"
         - "{{ data['degraded'] == True and data['decided_by'] == [] }}"
 
-  - id: a-classifier-timeout-keeps-and-fences-everything
+  - id: a-decision-model-timeout-keeps-and-fences-everything
     input: {mode: screen_content, config: *config, items: *items}
     mocks:
       - {step_name: render-qset, _: *content_qset}
@@ -135,7 +135,7 @@ test_cases:
       output:
         - data: {grounded_p: 0.82, answered_p: 0.9, degraded: false, decided_by: system_one}
 
-  - id: a-classifier-outage-makes-grounded-p-null
+  - id: a-decision-model-outage-makes-grounded-p-null
     input: {mode: check_output, config: *config_off, question: "q", answer: "a", passages: [{n: 1, text: "p"}]}
     mocks:
       - {step_name: render-qset, _: *output_qset}
@@ -168,7 +168,7 @@ test_cases:
       assert:
         - "{{ data['escalate'] == False }}"
 
-  - id: check-tool-call-fails-closed-when-the-classifier-is-down
+  - id: check-tool-call-fails-closed-when-the-decision-model-is-down
     input: {mode: check_tool_call, agent_id: ops, config: {decisions: {guard: {tool_escalate_p: 0.5}}}, question: "x", tool: {name: k8s_pods}, arguments: {}}
     mocks:
       - {step_name: classify-tool-call, _: {ok: false, error: {code: unavailable, message: down, retryable: true}}}
@@ -193,7 +193,7 @@ test_cases:
       assert:
         - "{{ data['allow'] == True and data['flags'] == [] and data['reason'] is None }}"
 
-  - id: check-input-fails-open-when-the-classifier-is-down
+  - id: check-input-fails-open-when-the-decision-model-is-down
     input: {mode: check_input, agent_id: ops, config: {decisions: {guard: {input_block_p: 0.8}}}, message: "x"}
     mocks:
       - {step_name: classify-input, _: {ok: false, error: {code: unavailable}}}

@@ -12,7 +12,7 @@
 # the config and the turn count, and picked the key. It writes one row, through
 # memory-store, user scope only (never agent scope from a conversation, §6.4.8).
 #
-#   1. digest  prompt.episode.digest (decision role, JSON schema) over the session's
+#   1. digest  prompt.episode.digest (utility role, JSON schema) over the session's
 #              title, rolling summary and recent exchanges →
 #              {title, summary, topics, outcomes, open_items}
 #   2. shape   kind episode; title = the digest's (else the session title); text =
@@ -83,7 +83,7 @@ main:
         input:
           mode: render_and_chat
           agent_id: "{{ agent_id }}"
-          role: decision
+          role: utility
           models: "{{ (config or {}).get('models') or {} }}"
           prompt: episode.digest
           resolved_refs: "{{ resolved_refs }}"

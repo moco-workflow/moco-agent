@@ -27,12 +27,12 @@ function str(v: unknown): string {
 
 const num = (v: string) => (v === '' ? '' : Number(v));
 
-/** The role as it resolves now. A null decision role is inference with a low token limit. */
+/** The role as it resolves now. A null utility role is inference with a low token limit. */
 function resolvedRole(data: GetConfigResult, meta: ModelRoleMeta): RoleConfig | null {
   const models = (data.config.models ?? {}) as Record<string, unknown>;
   const own = models[meta.role] as RoleConfig | null | undefined;
   if (own) return own;
-  if (meta.role !== 'decision') return {};
+  if (meta.role !== 'utility') return {};
   return null;
 }
 
@@ -72,8 +72,8 @@ export function ModelRoleEditor({
   const inTier = meta.role in stored;
   const resolved = resolvedRole(data, meta);
   const fallback = (data.config.models?.inference ?? {}) as RoleConfig;
-  // Only the agent tier may set decision to null ("same as the answer model").
-  const aliasable = tier === 'agent' && meta.role === 'decision';
+  // Only the agent tier may set utility to null ("same as the answer model").
+  const aliasable = tier === 'agent' && meta.role === 'utility';
   const userTier = tier === 'user';
   const settable = new Set(data.user_settable);
   const allowed = (k: string) => !userTier || settable.has(`models.${meta.role}.${k}`);
@@ -82,7 +82,7 @@ export function ModelRoleEditor({
     resolved ?? {
       ...fallback,
       max_tokens:
-        (data.config.models as Record<string, unknown> | undefined)?.decision_default_max_tokens ??
+        (data.config.models as Record<string, unknown> | undefined)?.utility_default_max_tokens ??
         600,
     };
   const [baseline, setBaseline] = useState<RoleConfig>(seed);
@@ -164,7 +164,7 @@ export function ModelRoleEditor({
   // The summary describes what is SAVED, not the unsaved draft.
   const shown = describeRole(alias ? null : resolved, meta, providers);
   const summary =
-    meta.role === 'decision' && !resolved ? (
+    meta.role === 'utility' && !resolved ? (
       <span className="text-xs text-gray-400">Same as the answer model</span>
     ) : (
       <>
@@ -367,7 +367,7 @@ export function ModelRoleEditor({
                   </Field>
                 )}
 
-                {meta.kind === 'classifier' &&
+                {meta.kind === 'decision' &&
                   (userTier ? (
                     <Field label="Enabled / timeout" hint="Set by the agent's admins.">
                       <input
@@ -399,7 +399,7 @@ export function ModelRoleEditor({
                         />
                         Enabled
                         <span className="text-xs text-gray-500">
-                          (off: the decision model makes these calls)
+                          (off: the utility model makes these calls)
                         </span>
                       </label>
                       <label className="flex items-start gap-2 text-sm text-gray-300 sm:col-span-2">
@@ -414,7 +414,7 @@ export function ModelRoleEditor({
                           Use the worker&apos;s TYPESAFE_DEFAULT_BASE_URL
                           <span className="block text-xs text-gray-500">
                             Only when it names a self-hosted moco-systemone. With no endpoint and this
-                            unticked, the classifier stays off, so the hosted TypeSafe API is never called.
+                            unticked, the decision model stays off, so the hosted TypeSafe API is never called.
                           </span>
                         </span>
                       </label>

@@ -41,7 +41,7 @@ export function UsagePanel() {
     ['Conversations', fmt(report.sessions)],
     ['Turns', fmt(t.turns)],
     ['Model calls', fmt(t.llm_calls)],
-    ['Classifier calls', fmt(t.classifier_calls)],
+    ['Decision model calls', fmt(t.decision_calls)],
     ['Tool calls', fmt(t.tool_calls)],
     ['Tokens in / out (est.)', `${fmt(t.tokens_in)} / ${fmt(t.tokens_out)}`],
   ];
@@ -50,9 +50,9 @@ export function UsagePanel() {
   return (
     <div className="space-y-8">
       <p className="text-sm text-gray-500">Your conversations with {displayName}.</p>
-      {report.classifier_degraded && (
+      {report.decision_degraded && (
         <div className="rounded-lg border border-amber-900/60 bg-amber-950/30 p-3 text-xs text-amber-300">
-          The classifier fell back to its default for most routing decisions: check that it is reachable (F72).
+          The decision model fell back to its default for most routing decisions: check that it is reachable (F72).
         </div>
       )}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">

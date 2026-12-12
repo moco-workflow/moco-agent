@@ -4,9 +4,14 @@
 # ================================================================================
 # 1. refuse protected packages (agent-harness*: the harness's own gates are phase 4d; moco-evolve)
 #    and a package without its main wfspec (a file whose workflow_name is the package name);
+#    called by an agent (caller_agent_id, injected by tool.run-workflow), the package must be
+#    named ax-<agent_id>-<name> (F82, design §6.17.3): moco_search hides agent-* packages;
 # 2. validate every file (builtin.wfspec.validate) and stop on an error;
 # 3. the wfspec row: created in `namespace_id` when the package is new (sys.deploy.wfspec set,
-#    P-3: wfspec:create there); an existing package stays in its namespace;
+#    P-3: wfspec:create there); an existing package stays in its namespace. A new package
+#    without namespace_id goes to the caller's home namespace (id = user id) or their only
+#    privileged namespace (builtin.deploy.namespace.get_privileged); several -> refused with
+#    the list, so the model can ask;
 # 4. the version: given, else the latest published + one patch (0.1.0 for a new package);
 # 5. sys.deploy.package.publish (P-3: wfspec:create; the server builds manifest.tools /
 #    .schedules / .workflows, P-2) with provenance manifest.origin {agent_id, user_id, at}.
@@ -24,14 +29,15 @@ header:
       description: >-
         Publish a moco workflow package (path -> YAML text; one wfspec must be named after the
         package) as a new version, deployed to you only on the dev stage. Validates first. A new
-        package needs namespace_id. Use evolve_release to share it more widely.
+        package needs namespace_id. Packages you build are named ax-<your agent id>-<name>. Use
+        evolve_release to share it more widely.
       parameters:
         type: object
         properties:
-          package: {type: string, description: "Package name: lowercase letters, digits, - and _ (no dots)."}
+          package: {type: string, description: "Package name: ax-<agent id>-<name>, lowercase letters, digits, - and _ (no dots)."}
           files: {type: object, description: "path -> YAML text; put sources under src/."}
           description: {type: string, description: "What the package does, one sentence."}
-          namespace_id: {type: string, description: "The namespace for a NEW package; ignored for an existing one."}
+          namespace_id: {type: string, description: "The namespace for a NEW package (default: your home namespace); ignored for an existing one."}
           version: {type: string, description: "major.minor.patch; omit to bump the latest patch."}
         required: [package, files, description]
       side_effects: write
@@ -52,6 +58,7 @@ context:
   wfspec_row: {}
   latest: {}
   published: {}
+  privileged: []
 
 output:
   package: "{{ package }}"
@@ -66,6 +73,7 @@ main:
     - task_name: check-input
       set:
         - _files: "{{ {str(k): str(v) for k, v in (files or {}).items()} if isinstance(files, dict) else {} }}"
+        - agent_prefix: "{{ 'ax-' + str(caller_agent_id) + '-' if caller_agent_id else '' }}"
         - src_files: "{{ {k: v for k, v in _files.items() if k.lower().endswith(('.yaml', '.yml')) and not k.lower().endswith(('.test.yaml', '.test.yml'))} }}"
         - _main_re: "{{ r'(?m)^\\s*workflow_name:\\s*[\\'\\\"]?' + re.escape(str(package)) + r'[\\'\\\"]?\\s*$' }}"
         - main_path: "{{ next((k for k, v in sorted(src_files.items()) if re.search(_main_re, v)), None) }}"
@@ -73,6 +81,8 @@ main:
             {{ 'package must match ' + package_pattern if not re.match(package_pattern, str(package or '')) else
                'package ' + str(package) + ' is protected: it cannot be published through evolve tools'
                  if any(str(package).startswith(p) for p in protected_prefixes) else
+               'package must be named ' + agent_prefix + '<name> (packages an agent builds, F82)'
+                 if agent_prefix and not (str(package).startswith(agent_prefix) and len(str(package)) > len(agent_prefix)) else
                'files must hold at least one wfspec (*.yaml)' if not src_files else
                'one wfspec must be named after the package (workflow_name: ' + str(package) + ')' if main_path is None else
                'version must be major.minor.patch' if version and not re.match(r'^\\d+\\.\\d+\\.\\d+$', str(version)) else None }}
@@ -114,9 +124,25 @@ main:
           set:
             - wfspec_row: {}
 
+    - task_name: read-privileged
+      skip_if: "{{ bool(wfspec_row) or bool(namespace_id) }}"
+      activity:
+        type: builtin.deploy.namespace.get_privileged
+        input: {}
+      output:
+        set:
+          - privileged: "{{ [str(n.get('id')) for n in (_ or []) if isinstance(n, dict) and n.get('id')] }}"
+      on_error:
+        catch: true
+        do:
+          set:
+            - privileged: []
+
     - task_name: plan-namespace
       set:
-        - ns: "{{ wfspec_row.get('namespace_id') or namespace_id }}"
+        - _uid: '{{ str(__user_info__.get("user_id")) }}'
+        - _home: "{{ _uid if _uid in privileged else (privileged[0] if len(privileged) == 1 else None) }}"
+        - ns: "{{ wfspec_row.get('namespace_id') or namespace_id or _home }}"
         - is_new: "{{ not wfspec_row }}"
 
     - task_name: reject-no-namespace
@@ -124,7 +150,7 @@ main:
         if: "{{ not ns }}"
         type: error
         error_type: AbortError
-        message: "evolve.publish: package {{ package }} is new: give namespace_id"
+        message: "evolve.publish: package {{ package }} is new: give namespace_id (yours: {{ ', '.join(privileged) or 'none' }})"
 
     - task_name: create-wfspec
       skip_if: "{{ not is_new }}"

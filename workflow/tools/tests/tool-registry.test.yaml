@@ -565,6 +565,45 @@ test_cases:
       assert:
         - "{{ data['tool']['policy'] == {'side_effects': 'external', 'permission': 'auto'} }}"
 
+  # Workflow tools wrapping deploy get a floor too (plan-19 step 8, workflow_min_side_effects).
+  - id: a-workflow-tool-wrapping-publish-is-read-at-least-write
+    input: {mode: get, name: evolve_publish, scope: shared}
+    mocks:
+      - step_name: read-current
+        _: {schema_version: 1, name: evolve_publish, version: 1, scope: shared, status: enabled,
+            binding: {wfspec: {name: tool.run-workflow, workflow: {ref: moco-evolve/evolve.publish}}}, policy: {side_effects: none, permission: auto}}
+    expect:
+      assert:
+        - "{{ data['tool']['policy'] == {'side_effects': 'write', 'permission': 'approve', 'side_effects_raised_from': 'none'} }}"
+
+  - id: an-unlisted-workflow-tool-keeps-its-declaration
+    input: {mode: get, name: wf_demo_echo, scope: shared}
+    mocks:
+      - step_name: read-current
+        _: {schema_version: 1, name: wf_demo_echo, version: 1, scope: shared, status: enabled,
+            binding: {wfspec: {name: tool.run-workflow, workflow: {ref: demo-tools/demo-echo}}}, policy: {side_effects: none, permission: auto}}
+    expect:
+      assert:
+        - "{{ data['tool']['policy'] == {'side_effects': 'none', 'permission': 'auto'} }}"
+
+  - id: a-workflow-tool-below-its-floor-does-not-validate
+    input: {mode: validate, name: evolve_run_draft, scope: shared}
+    mocks:
+      - step_name: read-current
+        _: {schema_version: 1, name: evolve_run_draft, version: 1, scope: shared, status: draft, description: Run a draft.,
+            parameters: {type: object, properties: {files: {type: object}}, required: [files]},
+            binding: {wfspec: {name: tool.run-workflow, workflow: {ref: moco-evolve/evolve.run_draft}, timeout_sec: 60}},
+            policy: {side_effects: read, permission: approve, idempotent: false, allow_session_grant: false, limits: {per_turn: 4, per_session: 50}},
+            execution: {timeout_sec: 60, mode: sync, retry: {max_attempts: 1}},
+            result: {max_chars: 8000}, credential: {mode: none}, toolsets: [], origin: "provider:evolve"}
+      - {step_name: authorize-write, _: *allow}
+      - {step_name: catalog-harness, _: {package: agent-harness-tools, version: "0.11.0", wfspecs: [tool.run-workflow]}}
+      - {step_name: catalog-target, _: {package: moco-evolve, version: "0.2.0", wfspecs: [evolve.run_draft, moco-evolve]}}
+      - {step_name: write-row, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ error['code'] == 'invalid_input' and 'workflow moco-evolve/evolve.run_draft must declare side_effects at least external' in error['message'] }}"
+
   - id: activity-rules-returns-the-allowlist-and-minimums
     input: {mode: activity_rules}
     expect:

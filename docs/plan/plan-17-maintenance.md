@@ -10,7 +10,7 @@ Overview: [plan-00](plan-00-overview.md).
   scheduler then.)
 - The jobs: session reaping, pending/job hygiene for retired sessions, memory caps and
   lazy decay, retention, turn-page archiving, the agent-wide usage rollup for cost limits, the
-  tool-stats rollup, the optional classifier keep-warm, and in phase 3 knowledge refresh, memory
+  tool-stats rollup, the optional decision model keep-warm, and in phase 3 knowledge refresh, memory
   promotion and provider sync.
 - Deploy-time seeding.
 
@@ -112,7 +112,7 @@ pattern and `limit`; schedules (`builtin.schedule.*`, moco-core `docs/scheduler.
   cost rollup), `tool-stats-rollup`, keep-warm, `seed-tools`, `seed-memory`.
   **Status (2026-10-12):** `agent-scheduler`, `agent-janitor` (reaping + due-pending expiry),
   `session-probe`, `tool-stats-rollup`, `seed-tools` implemented; the session index works around
-  F51, sequential config resolves around F52. Verified live: the janitor retired a session whose
+  F51. Verified live: the janitor retired a session whose
   entity was terminated, and left a live one alone. Since then: retention (session_days),
   the agent-wide cost rollup / pause, keep-warm (off by default), `seed-memory`; the deployed
   scheduler runs the janitor and the rollup (live: tool_stats written from real audit rows).

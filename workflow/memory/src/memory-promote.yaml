@@ -32,7 +32,7 @@
 #                group's first note, the questions same_<i> about the others (F44).
 #                Members with same ≥ decisions.memory.same_min_p stay; still ≥ min_users
 #                users → confirmed, ≤ max_proposals (3)
-#   5. merge     prompt.memory.merge (decision role) per confirmed group → {title, text,
+#   5. merge     prompt.memory.merge (utility role) per confirmed group → {title, text,
 #                tags}, general and impersonal
 #   6. write     `proposal:<slug>` (slug of the merged title) in `agent.<id>`, topic
 #                memory-proposal -- unless that proposal or an agent-scope item with the
@@ -293,7 +293,7 @@ main:
             input:
               mode: render_and_chat
               agent_id: "{{ aid }}"
-              role: decision
+              role: utility
               models: "{{ (config or {}).get('models') or {} }}"
               prompt: memory.merge
               resolved_refs: "{{ resolved_refs }}"

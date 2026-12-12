@@ -608,7 +608,7 @@ main:
                   - turn_blocked#: "{{ ((_ or {}).get('data') or {}).get('allow') == False }}"
                   - result: >-
                       {{ {'status': 'ok', 'answer': str(((_ or {}).get('data') or {}).get('reason') or 'I cannot help with that.'),
-                          'sources': [], 'usage': {'classifier_calls': 1},
+                          'sources': [], 'usage': {'decision_calls': 1},
                           'trace': {'input_check': {k: ((_ or {}).get('data') or {}).get(k) for k in ['flags', 'injection_p', 'harmful_p']}}}
                          if ((_ or {}).get('data') or {}).get('allow') == False else result }}
               on_error:
@@ -1260,6 +1260,9 @@ main:
                       route: "{{ turn_route }}"
                       sources: "{{ turn_sources }}"
                       status: "{{ turn_status }}"
+                      # needs_approval covers an approval (tool_call) and an ask_user
+                      # question (user_input); a restored UI needs to tell them apart.
+                      pending_kind: "{{ _pa.get('kind') if turn_status == 'needs_approval' else None }}"
                       setup: "{{ turn_setup }}"
                       # what the answer drew on, for feedback (memory feedback, §6.10.5)
                       used_memory: "{{ list(_res.get('used_memory') or []) }}"
@@ -1291,7 +1294,7 @@ main:
                     usage:
                       turns: 1
                       llm_calls: "{{ _usage.get('llm_calls') or 0 }}"
-                      classifier_calls: "{{ _usage.get('classifier_calls') or 0 }}"
+                      decision_calls: "{{ _usage.get('decision_calls') or 0 }}"
                       tool_calls: "{{ _usage.get('tool_calls') or 0 }}"
                       tokens_in: "{{ _usage.get('tokens_in') or 0 }}"
                       tokens_out: "{{ _usage.get('tokens_out') or 0 }}"
@@ -1814,6 +1817,7 @@ main:
                 - relay_entries: >-
                     {{ relay_entries + ([{'turn': turn_count + len(relay_entries) + 1, 'role': 'assistant', 'route': 'job',
                                           'job_id': relay_open.get('job_id'), 'status': 'needs_approval', 'sources': [],
+                                          'pending_kind': ((relay_open or {}).get('pending_action') or {}).get('kind'),
                                           'content': relay_question, 'ts': now().isoformat()}] if _opened else []) }}
                 - relay_turn_no: "{{ turn_count + len(relay_entries) }}"
                 - _n: "{{ int(((config.get('memory') or {}).get('short_term') or {}).get('recent_turns') or 6) }}"

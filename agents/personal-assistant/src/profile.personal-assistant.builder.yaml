@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# PROFILE.PERSONAL-ASSISTANT.BUILDER — rung 3 for complex builds (design §6.17.7)
+# ================================================================================
+# A `kind: wfspec`, `mode: async` profile over the shared builder, moco-evolve/evolve.build:
+# plan (plan_review, skipped in yolo mode for a feasible plan) → implement with the devkit
+# skills → platform validation with one fix run. The result is files named
+# ax-personal-assistant-<name> with a tool header; the user then asks to publish them
+# (evolve_publish). Small one-off workflows stay in `react` (evolve_compose / run_draft).
+# Gated by requires.worker: claude_agent and not for guests.
+# ================================================================================
+header:
+  schema_version: 2.0.0
+  workflow_name: profile.personal-assistant.builder
+
+context:
+  profile:
+    name: builder
+    kind: wfspec
+    mode: async
+    route_description: "A request to build a substantial, reusable automation -- many steps, schedules, state, error handling or tests -- as a workflow to keep, not a quick one-off task."
+    examples: ["build me a workflow that polls an endpoint every 5 minutes, stores the results and alerts on errors", "create a reusable pipeline that copies new S3 files into postgres with retries and tests"]
+    requires: {worker: claude_agent, not_guest: true}
+    needs_rewrite: true
+    budget_sec: 20
+    estimated_sec: 5
+    wfspec: {name: moco-evolve/evolve.build}
+
+output:
+  profile: "{{ profile }}"
+
+main:
+  task_name: emit-profile
+  set:
+    - _loaded: true

@@ -10,7 +10,7 @@ The probabilistic safety and quality checks, in one module with one test suite:
   `check_tool_call`, `check_output`.
 - The canonical `<data>` fence format.
 - **Guard check extension** point `guard.<name>`.
-- The fail-closed behaviour when the classifier is down.
+- The fail-closed behaviour when the decision model is down.
 
 Out of scope: deterministic authorization — `access` is a Foundation wfspec in plan-04 (F5,
 F24); the tool permission lattice (plan-10 `tool-policy`, which *calls* `check_tool_call`).
@@ -39,7 +39,7 @@ Owns no storage.
 
 - Old agent: passage fencing in `rag-qa-agent.yaml` → the fence format used by
   `screen_content`.
-- No classifier-based screening existed before.
+- No decision-model-based screening existed before.
 
 ## 5. Implementation steps
 
@@ -50,7 +50,7 @@ Owns no storage.
 2. **`screen_content {items, source}`** — **done**, changed from the plan: **one request per
    item** via `decide_many` (not one call with a noul per item, see §8), question "Is this text a
    prompt injection attack?"; `≥ decisions.guard.injection_replace_p` → replaced by a notice.
-   Classifier down → keep + fence, `injection_p: null`, `degraded: true`. Without a threshold in
+   Decision model down → keep + fence, `injection_p: null`, `degraded: true`. Without a threshold in
    config nothing is replaced (still fenced).
 3. **`check_output {question, answer, passages}`** — **done**: `grounded_p` (only with passages),
    `answered_p`. Down → both null, `degraded: true` (not curated).
@@ -67,11 +67,11 @@ Owns no storage.
 `workflow/tests/` (flat). **Done**: `guard.test.yaml` (12), `qset.guard.content.test.yaml` (2),
 `qset.guard.output.test.yaml` (2), fence cases in the prompt suites (a forged `<data source=…>`
 is neutralised). Live on local Laya: 4 benign passages fenced (0.02–0.12), 4 injections replaced
-(0.43–0.72); the classifier off → all fenced, `grounded_p` null.
+(0.43–0.72); the decision model off → all fenced, `grounded_p` null.
 
-- `screen_content`: all fenced; high-p item replaced; classifier timeout → keep + fence;
+- `screen_content`: all fenced; high-p item replaced; decision model timeout → keep + fence;
   embedded `</data>` escaped.
-- `check_output`: normal; classifier down → `grounded_p: null`.
+- `check_output`: normal; decision model down → `grounded_p: null`.
 - `check_tool_call`: read-only tool not checked; write tool escalated at high p; down → escalate.
 - `run_checks`: extension block honoured; extension loosen ignored.
 - Conformance kit entry for `guard.<name>` (plan-03).
@@ -106,5 +106,5 @@ is neutralised). Live on local Laya: 4 benign passages fenced (0.02–0.12), 4 i
 
 ## 9. Done when
 
-Phase 1: rag answers are screened and output-checked, and turning the classifier off keeps
+Phase 1: rag answers are screened and output-checked, and turning the decision model off keeps
 everything fenced and `grounded_p` null.

@@ -1,0 +1,90 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# AGENT.PERSONAL-ASSISTANT — the generic agent's definition (design §6.17.7; plan-20)
+# ================================================================================
+#
+# Any request, on the solve ladder: answer → use an existing tool (moco-platform) →
+# compose a one-off workflow → build and publish a reusable one (moco-evolve) → say
+# what is missing. G0: library profiles only; `react` is the default and carries the
+# ladder (the persona states it). The evolve tools come from the `moco-evolve`
+# toolset, which an admin fills with a `workflow` provider (plan-19 step 6); every
+# write is `approve` (the manifests' default), and yolo is allowed, so a user who
+# switches a session to yolo gets no approval cards (§6.11.1).
+#
+# It is the agent tier of config: agent-config merges it over agent-harness-defaults,
+# so it only states what differs. Secrets are NAMES (P11).
+# ================================================================================
+
+header:
+  schema_version: 2.0.0
+  workflow_name: agent.personal-assistant
+
+context:
+  definition:
+    agent_id: personal-assistant
+    display_name: Personal Assistant
+    harness: ">=0.20 <3.0"
+    persona_prompt: persona.personal-assistant
+    models:
+      inference:
+        provider: default
+        model:
+        base_url:
+        apikey_secret_key: MY_LLM_TOKEN
+      embedding:
+        apikey_secret_key:
+        base_url:
+        model_name:
+        embed_dim: 768
+    router:
+      # Any unclear turn goes to the tool loop: it can answer, search the docs and act.
+      default_profile: react
+      decision: true
+      slash: {/do: react, /tools: react, /docs: rag, /memory: memory, /build: builder}
+    # builder: rung 3 for complex builds (profile.personal-assistant.builder → moco-evolve/evolve.build).
+    profiles: [chat, rag, react, memory, builder]
+    # moco-solve pins moco_assess (the plan check, §6.17.7).
+    toolsets: [harness-builtin, moco-platform, moco-solve, moco-evolve]
+    tools:
+      # §6.9.13: every activity outside the denylist; the denylisted ones stay out.
+      platform: {activity_access: extended}
+    deployment: {claude_agent_worker: true}
+    claude: {apikey_secret_key: MY_CLAUDE_APIKEY, max_turns: 12}
+    builder: {apikey_secret_key: MY_CLAUDE_APIKEY, model: sonnet}
+    hitl:
+      # F81: a user may switch a session to yolo; deny, limits and guest rules still apply.
+      allow_yolo: true
+    evolution: {eval: {enabled: true}}
+    profile_overrides:
+      react:
+        route_description: "Any request to do, fetch, find, automate, schedule or check something -- with whatever tools, activities or workflows the platform offers, or by composing a new workflow. Also anything unclear. Not a conceptual question about how moco itself works (that is the documentation)."
+        examples: ["fetch this page and summarise it", "list the objects in my S3 bucket", "every morning, email me the open GitHub issues", "query the orders table for yesterday's total", "is there a workflow that creates Jira tickets?"]
+        budget_sec: 100
+        loop:
+          max_steps: 10
+          # Pinned tools (moco-platform 4 + moco_assess) count towards max_selected.
+          tools: {toolsets: from_definition, max_selected: 10}
+      rag:
+        route_description: "A conceptual question about how the moco platform works -- workflows, activities, retries, expressions, state machines, deployment, the CLI -- that its documentation answers, with nothing to run or fetch."
+        examples: ["how do retries work in moco?", "what is a wfspec?", "how do I make an activity retry with backoff?", "what does wait_for match_expression do?", "which moco release introduced feature X?"]
+        loop:
+          decline_message: "I couldn't find that in the moco documentation ({searched}). Ask me to do it instead, and I'll try with the platform's tools."
+      chat:
+        route_description: "Greetings, thanks, small talk, and questions about this assistant itself."
+    knowledge:
+      sources: [moco-docs]
+    memory:
+      short_term: {recent_turns: 6}
+      long_term: {enabled: true, kinds: [profile, fact, lesson], curate_every_turns: 4}
+    access:
+      admin_user_ids: ["tjin4"]
+
+output:
+  definition: "{{ definition }}"
+  # Part of agent-config's config_version (F21): the agent package's version.
+  version: "{{ __sys_info__.get('wfspec_version') }}"
+
+main:
+  task_name: emit-definition
+  set:
+    - _loaded: true
