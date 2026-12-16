@@ -1,6 +1,6 @@
 import { useSearchParams } from 'react-router-dom';
 import { Plug, Wrench } from 'lucide-react';
-import { PageShell } from '@/components/ui/page-shell';
+import { SettingsLayout } from '@/components/ui/settings-layout';
 import { Tabs, type TabItem } from '@/components/ui/tabs';
 import { ToolsPanel } from '@/components/tools/tools-panel';
 import { ProvidersPanel } from '@/components/tools/providers-panel';
@@ -26,7 +26,7 @@ export function ToolsPage() {
       : []),
   ];
   return (
-    <PageShell current="tools" title="Tools" Icon={Wrench}>
+    <SettingsLayout section="tools" title="Tools" subtitle="What the agent can call, and which tools you allow it to use.">
       {tabs.length > 1 && (
         <Tabs
           tabs={tabs}
@@ -35,6 +35,6 @@ export function ToolsPage() {
         />
       )}
       {tab === 'providers' ? <ProvidersPanel /> : <ToolsPanel />}
-    </PageShell>
+    </SettingsLayout>
   );
 }

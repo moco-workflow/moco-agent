@@ -82,6 +82,25 @@ test_cases:
         - "{{ ok == True }}"
         - "{{ data['content'] == '' }}"
         - "{{ data['tool_calls'][0]['function']['name'] == 'lookup' }}"
+        - "{{ data['reasoning_content'] is None }}"
+
+  # DeepSeek thinking mode: the reasoning must go back with the tool results, so it
+  # leaves llm-invoke beside the tool calls.
+  - id: reasoning-content-is-passed-through
+    input: {mode: chat, role: inference, models: *models, messages: *messages}
+    mocks:
+      - step_name: call-model
+        _:
+          role: assistant
+          content: ""
+          reasoning_content: "I should look x up."
+          tool_calls:
+            - {id: c1, type: function, function: {name: lookup, arguments: "{\"q\": \"x\"}"}}
+    expect:
+      assert:
+        - "{{ ok == True }}"
+        - "{{ data['reasoning_content'] == 'I should look x up.' }}"
+        - "{{ data['tool_calls'][0]['id'] == 'c1' }}"
 
   # ── Usage (P20): real when every completed request reported it ──────────
   - id: reported-usage-is-used-and-not-estimated

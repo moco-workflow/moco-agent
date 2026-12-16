@@ -149,6 +149,7 @@ moco-agent/
 ├── agents/personal-assistant/ # package: agent-personal-assistant (plan-20: the generic agent)
 ├── eval/measure/              # package: agent-harness-measure (M1–M6 drivers, dev stage only)
 ├── toolkits/moco-evolve/      # package: moco-evolve (phase 4b tool workflows; not agent-harness*)
+├── toolkits/moco-diagnose/    # package: moco-diagnose (read the caller's Langfuse traces; self-diagnosis)
 ├── ui/                        # harness UI: React/Vite, `npm run dev` on :3004 (see ui/README.md)
 └── scripts/                   # dev-stage.sh (publish/deploy/chat), measure.sh, check-packages.py
 ```
@@ -238,12 +239,16 @@ raise it, don't just code it.
   persist_state, never the live entity.
 - `checkpoint_policy` only works when the `state_machine` *is* the body — hence one state
   machine in `agent-session`, and the agent loop as a child.
-- The client waits 120s by default: a synchronous turn must finish in ~110s; longer work becomes
-  an async job. For a slow model an admin raises `limits.turn_budget_sec` (and
-  `limits.profile_budget_sec`, which extends every profile's budget) at the agent tier, up to
-  ~270: agent-cli's `answer_timeout_sec` is capped at 280 because nginx and the CLI allow 300 s
-  per request. The UI sizes its wait from `turn_budget_sec`; `dev-stage.sh chat` reads
-  `MOCO_ANSWER_TIMEOUT`.
+- **A turn runs beside the session (F85).** `running` starts `profile-runner` `async` and waits
+  for its `profile_result` (by `run_id`) while handling events: a mid-turn message is answered
+  `turn_running` and deferred, `stop_turn` cancels the run (`builtin.workflow.cancel`, own
+  descendants only) and answers `cancelled`, a 15 s tick reminds every `limits.turn_remind_sec`
+  and stops the turn past `limits.turn_budget_sec` (default 1800). The UI starts agent-cli async
+  (`/api/workflow/start`) and takes `turn_result#` from the event stream, so no HTTP request
+  waits on a turn. Blocking callers (CLI, `dev-stage.sh chat`, eval) still wait ≤ 300 s per
+  request: `answer_timeout_sec` defaults to 120 (`MOCO_ANSWER_TIMEOUT`), then "still running".
+  Profiles keep their own `budget_sec` (react 90 ...): `limits.profile_budget_sec` extends them for
+  long work. Work that should outlive the conversation is still a job.
 - `mode: detached` falls back to inline when a *file* is run, and the CLI bundler only
   follows literal `workflow.ref` references. So develop against a **dev stage**: publish
   the harness and agent packages and run entry points by name. `moco run <file>` is only for leaf
@@ -266,15 +271,25 @@ raise it, don't just code it.
   `if_refreshing` guard field still works. MCP tools can be listed with `mcp.list_tools`
   (P14), hashes included.
 - **One event at a time (P17).** A state machine reads the next event only after the whole
-  transition chain has finished, and automatic chains refuse to revisit a state. The message
-  queue is Temporal's signal buffer, and queue depth is enforced from `sent_at` timestamps.
+  transition chain has finished, and automatic chains refuse to revisit a state -- an internal
+  transition counts its state as visited, which is why a deferred message is re-sent to the
+  entity rather than taken in the same chain. An event no transition from the current state
+  matches is **dropped**: a waiting state (`running`, `handing_off`) needs a handler for every
+  event type. Messages that arrive during the automatic turn states wait in Temporal's signal
+  buffer; queue depth for those is enforced from `sent_at` timestamps.
+- **A state's timer `timeout_sec` is evaluated once, when the machine is built** (from the seeded
+  context), not when the state is entered: it cannot follow the resolved config. Use a fixed tick
+  and compare elapsed time in the handler (`plan-tick`). The idle timers use their seed values.
+- **A failing transition action ends the entity.** Give every `set` step in a transition action
+  an `on_error` fallback (see `apply-profile-result`).
 - **Pinning (P18).** The entity and its `inline` children stay on the package version they
   started with -- every package they loaded. `sync`/`async`/`detached` children resolve
   afresh. That is why the entity stops 10 min after going idle (`session.idle_stop_sec`, no
   active job): the next message boots the deployed packages (§4.3).
 - **`sync` timeouts raise in the parent (P19)**, at the calling task. Give every budgeted `sync`
-  call `on_error: {catch: true}` on that task (see `run-profile`): it catches the parent-side
-  timeout too. No guard function is needed in DSL v2.
+  call `on_error: {catch: true}` on that task (see `profile-runner`): it catches the parent-side
+  timeout too. No guard function is needed in DSL v2. A cancelled activity or child surfaces the
+  same way, so a cancelled workflow may still run on and report: match a run id.
 - **P20 (resolved 2026-12-08).** The chat activity returns the message plus `finish_reason` and
   `usage` (`null` when the endpoint reports none; `llm-invoke` then estimates), and
   `tool_choice`, like every enum field, takes an expression. Activity `retry_policy` fields (`timeout_sec`, `max_attempts`,

@@ -12,8 +12,9 @@ export interface PendingAction {
   offer_session_grant?: boolean;
 }
 
-/** A UI reply to a pending action, sent through agent-cli's `action` input. */
-export type PendingDecision = 'approve' | 'approve_session' | 'reject';
+/** A UI reply to a pending action, sent through agent-cli's `action` input. stop_turn /
+ * keep_turn answer a `turn_running` note (a message sent while an earlier turn runs). */
+export type PendingDecision = 'approve' | 'approve_session' | 'reject' | 'stop_turn' | 'keep_turn';
 
 export interface ChatMessage {
   id: string;

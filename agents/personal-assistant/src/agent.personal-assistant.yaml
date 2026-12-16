@@ -5,9 +5,11 @@
 #
 # Any request, on the solve ladder: answer → use an existing tool (moco-platform) →
 # compose a one-off workflow → build and publish a reusable one (moco-evolve) → say
-# what is missing. G0: library profiles only; `react` is the default and carries the
+# what is missing. When something failed, diagnose it from its trace (moco-diagnose) and
+# repair it through the same evolve tools. G0: library profiles only; `react` is the default and carries the
 # ladder (the persona states it). The evolve tools come from the `moco-evolve`
-# toolset, which an admin fills with a `workflow` provider (plan-19 step 6); every
+# toolset, which an admin fills with a `workflow` provider (plan-19 step 6; moco-diagnose the
+# same way, `dev-stage.sh diagnose-provider`); every
 # write is `approve` (the manifests' default), and yolo is allowed, so a user who
 # switches a session to yolo gets no approval cards (§6.11.1).
 #
@@ -43,8 +45,9 @@ context:
       slash: {/do: react, /tools: react, /docs: rag, /memory: memory, /build: builder}
     # builder: rung 3 for complex builds (profile.personal-assistant.builder → moco-evolve/evolve.build).
     profiles: [chat, rag, react, memory, builder]
-    # moco-solve pins moco_assess (the plan check, §6.17.7).
-    toolsets: [harness-builtin, moco-platform, moco-solve, moco-evolve]
+    # moco-solve pins moco_assess (the plan check, §6.17.7). moco-diagnose reads the caller's own
+    # Langfuse traces, so a failure can be diagnosed and then repaired with moco-evolve.
+    toolsets: [harness-builtin, moco-platform, moco-solve, moco-evolve, moco-diagnose]
     tools:
       # §6.9.13: every activity outside the denylist; the denylisted ones stay out.
       platform: {activity_access: extended}

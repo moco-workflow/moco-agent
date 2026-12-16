@@ -1,0 +1,53 @@
+test_type: integration-test
+
+# diagnose.get_run: langfuse.get_trace, but another user's trace reads exactly like a missing one.
+
+wfspec:
+  name: diagnose.get_run
+
+test_cases:
+  - id: the-callers-own-run-is-returned-with-defaults
+    input: {trace_id: abc123}
+    mocks:
+      - step_name: get-trace
+        _: >-
+          {{ {'found': True, 'trace_id': 'abc123', 'user_id': uid, 'name': 'weather', 'error_count': 1,
+              'observations': [{'id': 'b', 'level': 'ERROR', 'name': '[activity] http.request', 'status_message': 'HTTP 500'}]}
+             if value_chars == 1000 and obs_limit == 60 else 1 / 0 }}
+    expect:
+      assert:
+        - "{{ found == True and hint is None }}"
+        - "{{ run['error_count'] == 1 and run['observations'][0]['status_message'] == 'HTTP 500' }}"
+
+  - id: another-users-run-reads-as-not-found
+    input: {trace_id: abc123}
+    mocks:
+      - {step_name: get-trace, _: {found: true, trace_id: abc123, user_id: someone-else-zz, name: theirs}}
+    expect:
+      assert:
+        - "{{ found == False and run is None }}"
+        - "{{ 'diagnose_list_runs' in hint }}"
+
+  - id: not-ingested-yet-gives-the-retry-hint
+    input: {trace_id: abc123}
+    mocks:
+      - {step_name: get-trace, _: {found: false, trace_id: abc123}}
+    expect:
+      assert:
+        - "{{ found == False and 'retry' in hint }}"
+
+  - id: limits-are-clamped
+    input: {trace_id: abc123, max_value_chars: 99999, max_observations: 5000}
+    mocks:
+      - step_name: get-trace
+        _: "{{ {'found': True, 'user_id': uid} if value_chars == 4000 and obs_limit == 200 else 1 / 0 }}"
+    expect:
+      assert:
+        - "{{ found == True }}"
+
+  - id: a-malformed-trace-id-is-refused
+    input: {trace_id: "../../etc"}
+    mocks:
+      - {step_name: get-trace, _: "{{ 1 / 0 }}"}
+    expect:
+      error: {error_type: AbortError}

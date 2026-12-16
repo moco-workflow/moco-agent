@@ -39,7 +39,7 @@ export function InputBar({ onSend, disabled, leading }: InputBarProps) {
   };
 
   return (
-    <form onSubmit={handleSubmit} className="border-t border-gray-800 p-4">
+    <form onSubmit={handleSubmit} className="border-t border-gray-800 p-3 sm:p-4">
       <div className="flex items-end gap-2 max-w-3xl mx-auto">
         {leading}
         <textarea
@@ -54,6 +54,7 @@ export function InputBar({ onSend, disabled, leading }: InputBarProps) {
         />
         <button
           type="submit"
+          aria-label="Send"
           disabled={disabled || !value.trim()}
           className="rounded-lg bg-blue-600 p-2.5 text-white hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
         >

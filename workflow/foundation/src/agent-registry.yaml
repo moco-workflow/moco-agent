@@ -7,13 +7,20 @@
 #   ───────── ───────────── ──────────────────────────────────────────────────────
 #   load      agent_id      {definition, profiles: {name: profile}, profile_refs,
 #                            resolved_refs, versions: {agent, harness}}
+#   definition agent_id     {definition, versions: {agent, harness: null}}
 #   validate  definition    {valid, errors: [{path, message}]}
 #   list      —             {agents: [{agent_id, package, display_name, version}]}
+#
+# DEFINITION is load without the catalogs: the definition (validated), nothing it
+# references is checked and no profile or prompt is resolved. For callers that only
+# need the merged config (agent-config resolve `light`: the admin areas' access and
+# settings reads), so they start no package-catalog run. A definition the caller is
+# not targeted for fails to resolve, as in load.
 #
 # LOAD is what a session caches (plan-14) and re-runs only when config_version
 # changes. It fails LOUDLY (raises) on anything a definition references that is not
 # deployed -- silently dropping a profile would look like a routing bug (§5.2):
-#   1. the package catalogs (package-catalog, as `sync` children: their payload
+#   1. the package catalogs (package-catalog, ONE batched `sync` child: its payload
 #      stays out of this history): `agent-<agent_id>`, the harness library
 #      `agent-harness-prompts` (profiles, prompts, qsets) and `agent-harness`
 #      (its version is the harness version)
@@ -49,7 +56,7 @@ header:
   workflow_name: agent-registry
 
 context:
-  valid_modes: ["load", "validate", "list"]
+  valid_modes: ["load", "definition", "validate", "list"]
   named_extensions: []
   external_packages: []
   external_catalogs: []
@@ -229,6 +236,57 @@ main:
               - data: "{{ {'agents': list(_ or [])} }}"
 
     # ══════════════════════════════════════════════════════════════════════
+    # DEFINITION — load's definition steps only; no catalogs.
+    # ══════════════════════════════════════════════════════════════════════
+    - task_name: mode-definition
+      skip_if: "{{ mode != 'definition' }}"
+      tasks:
+        - task_name: def-check-agent-id
+          set:
+            - aid: '{{ str(agent_id or "").strip() }}'
+            - valid#: "{{ bool(re.fullmatch(agent_id_pattern, aid)) }}"
+            - error: >-
+                {{ None if valid else
+                   {'code': 'invalid_input', 'message': 'agent_id must match ' + agent_id_pattern, 'retryable': False} }}
+
+        - task_name: def-load-agent
+          skip_if: "{{ not valid }}"
+          tasks:
+            - task_name: def-load-definition
+              workflow:
+                ref: "agent-{{ aid }}/agent.{{ aid }}"
+                mode: inline
+              output:
+                set:
+                  - definition: "{{ (_ or {}).get('definition') or {} }}"
+                  - agent_version: "{{ (_ or {}).get('version') }}"
+
+            - task_name: def-validate-loaded
+              workflow:
+                function: validate-definition
+                input:
+                  definition: "{{ definition }}"
+                  agent_id_pattern: "{{ agent_id_pattern }}"
+                  hook_events: "{{ hook_events }}"
+              output:
+                set:
+                  - def_errors: "{{ _['errors'] + ([] if definition.get('agent_id') == aid else [{'path': '$.agent_id', 'message': 'agent.' + aid + ' declares ' + str(definition.get('agent_id'))}]) }}"
+
+            - task_name: def-reject-invalid-definition
+              raise:
+                if: "{{ bool(def_errors) }}"
+                type: error
+                error_type: AbortError
+                message: "agent-registry: agent.{{ aid }} is invalid: {{ '; '.join(e['path'] + ' ' + e['message'] for e in def_errors) }}"
+
+            - task_name: def-shape
+              set:
+                - ok: true
+                - data:
+                    definition: "{{ definition }}"
+                    versions: {agent: "{{ agent_version }}", harness: null}
+
+    # ══════════════════════════════════════════════════════════════════════
     # LOAD
     # ══════════════════════════════════════════════════════════════════════
     - task_name: mode-load
@@ -245,38 +303,20 @@ main:
         - task_name: load-agent
           skip_if: "{{ not valid }}"
           tasks:
-            - task_name: catalog-agent
+            # ONE sync child for the three catalogs (package-catalog batched).
+            - task_name: catalog-packages
               workflow:
                 ref: package-catalog
                 mode: sync
-                input: {package_name: "agent-{{ aid }}"}
+                input: {package_names: ["agent-{{ aid }}", "{{ harness_package }}", "{{ library_package }}"]}
                 options:
                   retry_policy: {timeout_sec: 60, max_attempts: 1}
               output:
                 set:
-                  - cat_agent: "{{ _ or {} }}"
-
-            - task_name: catalog-harness
-              workflow:
-                ref: package-catalog
-                mode: sync
-                input: {package_name: "{{ harness_package }}"}
-                options:
-                  retry_policy: {timeout_sec: 60, max_attempts: 1}
-              output:
-                set:
-                  - cat_harness: "{{ _ or {} }}"
-
-            - task_name: catalog-library
-              workflow:
-                ref: package-catalog
-                mode: sync
-                input: {package_name: "{{ library_package }}"}
-                options:
-                  retry_policy: {timeout_sec: 60, max_attempts: 1}
-              output:
-                set:
-                  - cat_library: "{{ _ or {} }}"
+                  - _cats: "{{ (_ or {}).get('catalogs') or {} }}"
+                  - cat_agent: "{{ _cats.get('agent-' + aid) or {} }}"
+                  - cat_harness: "{{ _cats.get(harness_package) or {} }}"
+                  - cat_library: "{{ _cats.get(library_package) or {} }}"
 
             - task_name: reject-undeployed-agent
               raise:
@@ -456,21 +496,17 @@ main:
 
             - task_name: catalog-external
               skip_if: "{{ not external_packages }}"
-              loop:
-                in: "{{ external_packages }}"
-                foreach: ext_package
-                do:
-                  task_name: catalog-one-external
-                  workflow:
-                    ref: package-catalog
-                    mode: sync
-                    input: {package_name: "{{ ext_package }}"}
-                    options:
-                      retry_policy: {timeout_sec: 60, max_attempts: 1}
-                  on_error:
-                    catch: true
+              workflow:
+                ref: package-catalog
+                mode: sync
+                input: {package_names: "{{ external_packages }}"}
+                options:
+                  retry_policy: {timeout_sec: 60, max_attempts: 1}
+              on_error:
+                catch: true
               output:
-                as: external_catalogs
+                set:
+                  - external_catalogs: "{{ list(((_ or {}).get('catalogs') or {}).values()) if isinstance(_, dict) else [] }}"
 
             - task_name: check-extensions
               set:

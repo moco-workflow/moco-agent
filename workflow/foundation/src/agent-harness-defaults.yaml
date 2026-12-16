@@ -146,15 +146,19 @@ context:
         implicit_enabled: false
 
     # ── limits (§5.2, §6.10) ───────────────────────────────────────────────
-    # turn_budget_sec stands after phase-0 M4 (~0.6 s harness overhead per turn).
     limits:
-      # A synchronous turn: the client waits 120 s by default. For a slow model raise it at
-      # the agent tier (up to ~270: nginx and the CLI allow 300 s per request) together with
-      # profile_budget_sec; the UI sizes its wait from turn_budget_sec (agent-cli
-      # answer_timeout_sec).
-      turn_budget_sec: 110
+      # The hard limit of one turn. The turn runs beside the session (profile-runner,
+      # async), so it no longer has to fit a client's HTTP wait: the UI starts agent-cli
+      # async and listens to the stream. At the limit the run is cancelled and the turn
+      # answered `cancelled`. A blocking caller (CLI, `dev-stage.sh chat`) still waits only
+      # its answer_timeout_sec and then gets "still running".
+      turn_budget_sec: 1800
+      # How often the caller of a turn still running hears so (progress `long_running`,
+      # with a stop offer).
+      turn_remind_sec: 120
       # null = each profile's own budget_sec (react 90, rag ...). A number EXTENDS every
-      # profile's budget to at least this, still capped by turn_budget_sec.
+      # profile's budget to at least this, still capped by turn_budget_sec: set it for
+      # long work (agent tier).
       profile_budget_sec: null
       max_queued_messages: 1
       # §6.12: non-terminal jobs per session, and how long one job wfspec run may take.

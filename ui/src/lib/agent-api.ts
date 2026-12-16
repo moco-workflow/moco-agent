@@ -1,4 +1,11 @@
-import { ADMIN_EXECUTE_OPTIONS, CHAT_EXECUTE_OPTIONS, executeWorkflow, type ExecuteOptions } from './api-client';
+import {
+  ADMIN_EXECUTE_OPTIONS,
+  CHAT_EXECUTE_OPTIONS,
+  executeWorkflow,
+  getWorkflowStatus,
+  startWorkflow,
+  type ExecuteOptions,
+} from './api-client';
 import { config } from './config';
 import type { AgentCliResult } from '@/types/chat';
 import type {
@@ -111,43 +118,92 @@ async function admin<T>(
 // ── Chat ──────────────────────────────────────────────────────────────────
 
 /**
- * How long agent-cli waits for a turn's answer: the agent's turn budget plus 10 s,
- * at least the 120 s default, at most agent-cli's 280 s cap (nginx and the server
- * allow 300 s per request).
+ * How long agent-cli waits for a turn's answer: the agent's turn budget plus a minute,
+ * at least the 120 s default, at most agent-cli's 7200 s cap. The turn is started async
+ * (no HTTP request waits on it), so nginx's 300 s per request no longer bounds it.
  */
 export function answerTimeoutSec(turnBudgetSec: unknown): number {
-  const budget = typeof turnBudgetSec === 'number' && turnBudgetSec > 0 ? turnBudgetSec : 110;
-  return Math.min(280, Math.max(120, Math.round(budget) + 10));
+  const budget = typeof turnBudgetSec === 'number' && turnBudgetSec > 0 ? turnBudgetSec : 1800;
+  return Math.min(7200, Math.max(120, Math.round(budget) + 60));
+}
+
+/** Poll /status this often while waiting on a turn: the stream normally answers first. */
+const TURN_POLL_MS = [2_000, 3_000, 5_000, 10_000, 15_000];
+
+/**
+ * Wait for a started agent-cli run's output: whichever comes first of `streamResult`
+ * (agent-cli's `turn_result#` on the event stream) and a poll of /api/workflow/status
+ * (no RabbitMQ, or the stream dropped). Rejects when the run failed, at `deadlineMs`,
+ * or when `signal` aborts.
+ */
+export async function waitForTurnResult(
+  workflowId: string,
+  token: string | null | undefined,
+  options: { streamResult?: Promise<unknown>; signal?: AbortSignal; deadlineMs: number }
+): Promise<unknown> {
+  const stop = new AbortController();
+  const onAbort = () => stop.abort();
+  options.signal?.addEventListener('abort', onAbort);
+  const deadline = Date.now() + options.deadlineMs;
+
+  const poll = (async () => {
+    for (let n = 0; ; n += 1) {
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, TURN_POLL_MS[Math.min(n, TURN_POLL_MS.length - 1)]);
+        stop.signal.addEventListener('abort', () => { clearTimeout(t); resolve(); }, { once: true });
+      });
+      if (stop.signal.aborted) throw new Error('aborted');
+      if (Date.now() > deadline) throw new Error('No answer in time. The turn may still finish; it will appear in the conversation.');
+      let status;
+      try {
+        status = await getWorkflowStatus(workflowId, token, stop.signal);
+      } catch {
+        continue; // a failed poll is retried; the deadline bounds it
+      }
+      if (status.status === 'completed') return status.result;
+      if (status.status !== 'running' && status.status !== 'unknown') {
+        throw new Error(`The turn ${status.status}${status.error ? `: ${String(status.error).slice(0, 300)}` : ''}`);
+      }
+    }
+  })();
+
+  try {
+    return await Promise.race(options.streamResult ? [options.streamResult, poll] : [poll]);
+  } finally {
+    stop.abort();
+    poll.catch(() => {});
+    options.signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+export interface TurnRequest {
+  agentId: string;
+  sessionId: string;
+  message: string;
+  messageId: string;
+  /** A reply to the pending action (approve, stop_turn, ...); the message may then be empty. */
+  action?: { decision: string; feedback?: string };
+  /**
+   * The session's yolo switch (F81): true / false sets it, undefined keeps it. The
+   * harness honours it only where the agent allows yolo and the caller is no guest.
+   */
+  yolo?: boolean;
 }
 
 /**
- * One turn. agent-cli starts (or signals) the session entity and waits up to
- * `answerTimeoutSec` (default 120 s) for this message's answer; on a timeout it
- * still answers, with a note that the turn is running and will appear in the
- * conversation. The HTTP request waits 10 s longer than agent-cli.
+ * Start one turn: agent-cli runs async (POST /api/workflow/start) under `traceId`, so its
+ * progress and its result arrive on that trace's event stream. Returns the run's id, for
+ * {@link waitForTurnResult}. agent-cli starts (or signals) the session entity and waits up
+ * to `answerTimeout` for this message's answer -- however long the turn runs, no HTTP
+ * request waits on it.
  */
-export async function sendTurn(
-  request: {
-    agentId: string;
-    sessionId: string;
-    message: string;
-    messageId: string;
-    /** A reply to the pending action; the message may then be empty. */
-    action?: { decision: string; feedback?: string };
-    /**
-     * The session's yolo switch (F81): true / false sets it, undefined keeps it. The
-     * harness honours it only where the agent allows yolo and the caller is no guest.
-     */
-    yolo?: boolean;
-  },
+export async function startTurn(
+  request: TurnRequest,
   token: string | null | undefined,
-  signal?: AbortSignal,
-  /** With a trace id, the turn runs in debug mode so its progress can be streamed. */
-  traceId?: string,
-  /** agent-cli's wait for the answer (see answerTimeoutSec); default 120. */
-  answerTimeout = 120
-): Promise<AgentCliResult> {
-  const result = await executeWorkflow(
+  traceId: string,
+  answerTimeout: number
+): Promise<string> {
+  return startWorkflow(
     CLI_WFSPEC,
     {
       agent_id: request.agentId,
@@ -159,17 +215,43 @@ export async function sendTurn(
       answer_timeout_sec: answerTimeout,
     },
     token,
-    {
-      ...CHAT_EXECUTE_OPTIONS,
-      timeoutMs: (answerTimeout + 10) * 1000,
-      signal,
-      ...(traceId && { traceId }),
-    }
+    { ...CHAT_EXECUTE_OPTIONS, traceId }
   );
+}
+
+/** Check agent-cli's output shape. */
+export function asCliResult(result: unknown): AgentCliResult {
   if (typeof result !== 'object' || result === null || !('answer' in result)) {
     throw new Error('Unexpected response from the agent');
   }
   return result as AgentCliResult;
+}
+
+/**
+ * One turn, start to answer: {@link startTurn}, then {@link waitForTurnResult}. Pass the
+ * `streamResult` of a progress stream opened on `traceId` before the call.
+ */
+export async function sendTurn(
+  request: TurnRequest,
+  token: string | null | undefined,
+  options: {
+    traceId: string;
+    /** agent-cli's wait for the answer (see answerTimeoutSec). */
+    answerTimeout: number;
+    streamResult?: Promise<unknown>;
+    signal?: AbortSignal;
+    /** Called once the run has started, with its workflow id (to reattach after a reload). */
+    onStarted?: (workflowId: string) => void;
+  }
+): Promise<AgentCliResult> {
+  const workflowId = await startTurn(request, token, options.traceId, options.answerTimeout);
+  options.onStarted?.(workflowId);
+  const result = await waitForTurnResult(workflowId, token, {
+    streamResult: options.streamResult,
+    signal: options.signal,
+    deadlineMs: (options.answerTimeout + 30) * 1000,
+  });
+  return asCliResult(result);
 }
 
 // ── Agents ────────────────────────────────────────────────────────────────

@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# MOCO-DIAGNOSE — the toolkit package's main wfspec
+# ================================================================================
+# Read-only workflow tools (header.metadata.tool) over Langfuse trace reading, so an agent can
+# find out what actually happened in a run that failed or misbehaved -- the failure signal the
+# moco-evolve repair path (read_package -> validate -> run_draft -> publish) otherwise lacks.
+#
+#   tool                 wraps                                    side effects
+#   ──────────────────── ──────────────────────────────────────── ────────────
+#   diagnose.list_runs   langfuse.list_traces (+ get_trace per     read
+#                        trace when failed_only)
+#   diagnose.get_run     langfuse.get_trace                        read
+#
+# USER SCOPING: both tools read only the CALLING user's traces. list_runs forces
+# user_id = __user_info__.user_id; get_run answers found: false for a trace owned by anyone else,
+# exactly as for a missing one. moco's spans carry user.id = the run's user_info.user_id, so the
+# Langfuse trace's user_id is the user who started the run.
+#
+# SETUP: the workers need LANGFUSE_PUBLIC_KEY / LANGFUSE_SECRET_KEY / LANGFUSE_BASE_URL and
+# MOCO_OTEL_ENABLE_LANGFUSE=true (otherwise no trace reaches Langfuse). No credential is an input:
+# the activity reads the env. OTel export is batched, so a run that just finished -- including the
+# current turn -- may take a few seconds to show up. Only runs started with tracing on are
+# recorded (enable_otel_trace): agent chats are, with every child of the turn in the same trace;
+# a plain `moco run` is not unless given --trace.
+#
+# An admin enables the toolset per agent with a `workflow` tool provider over this package
+# (`scripts/dev-stage.sh diagnose-provider <agent_id>`, or UI Tools → Providers, toolset
+# moco-diagnose). Both tools are `read`, so they run without approval.
+# ================================================================================
+
+header:
+  schema_version: 2.0.0
+  workflow_name: moco-diagnose
+
+output:
+  tools: ["diagnose.list_runs", "diagnose.get_run"]
+
+main:
+  task_name: noop
+  set:
+    - _loaded: true

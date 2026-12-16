@@ -43,7 +43,7 @@ export function SetupActions({
           </button>
         )}
         {settingsTab && (
-          <Link to={`/settings?tab=${settingsTab}`} className={secondaryButton + ' inline-flex items-center gap-1 border border-gray-700'}>
+          <Link to={`/settings/general?tab=${settingsTab}`} className={secondaryButton + ' inline-flex items-center gap-1 border border-gray-700'}>
             <Settings className="h-3.5 w-3.5" /> {isAdmin ? 'Agent model settings' : 'Your model settings'}
           </Link>
         )}

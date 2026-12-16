@@ -23,10 +23,26 @@ const SITES: { id: SiteId; href: string; label: string; Icon: typeof House }[] =
   { id: 'console', href: '/ui', label: 'Console', Icon: LayoutDashboard },
 ];
 
-/** Cross-app navigation. `current` is the app doing the rendering. */
-export function SiteSwitcher({ current }: { current: SiteId }) {
+/**
+ * Cross-app navigation, as in moco-ui. `current` is the app doing the rendering.
+ * Horizontal is the top bar (wide screens only); vertical is the navigation
+ * drawer, the only place it appears once the screen is narrow.
+ */
+export function SiteSwitcher({
+  current,
+  orientation = 'horizontal',
+  className,
+}: {
+  current: SiteId;
+  orientation?: 'horizontal' | 'vertical';
+  className?: string;
+}) {
+  const isVertical = orientation === 'vertical';
   return (
-    <nav aria-label="Moco apps" className="flex items-center gap-0.5">
+    <nav
+      aria-label="Moco apps"
+      className={cn('flex gap-0.5', isVertical ? 'flex-col' : 'items-center', className)}
+    >
       {SITES.map(({ id, href, label, Icon }) => (
         <a
           key={id}
@@ -34,15 +50,13 @@ export function SiteSwitcher({ current }: { current: SiteId }) {
           aria-current={id === current ? 'page' : undefined}
           title={label}
           className={cn(
-            'flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs transition-colors',
-            id === current
-              ? 'text-gray-300'
-              : 'text-gray-500 hover:bg-gray-800 hover:text-white'
+            'flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium transition-colors',
+            isVertical && 'gap-2.5 px-2.5 py-2 text-sm',
+            id === current ? 'text-white' : 'text-gray-400 hover:bg-gray-800 hover:text-white'
           )}
         >
-          <Icon className="h-3.5 w-3.5" />
-          {/* Labels only on wide screens: the page nav and agent picker need the room. */}
-          <span className="hidden 2xl:inline">{label}</span>
+          <Icon className={cn('shrink-0', isVertical ? 'h-4 w-4' : 'h-3.5 w-3.5')} />
+          <span>{label}</span>
         </a>
       ))}
     </nav>

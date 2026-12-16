@@ -13,11 +13,16 @@
 #             ▲ │   │                                      │ [accepted]
 #             │ │   │      preparing ◀─────────────────────┘
 #             │ │   │          ▼
-#             │ │   │      routing ─▶ assembling ─┬─▶ running ────┐
-#             │ │   │                             ├─▶ resuming ─┬─▶ running
-#             │ │   │                             │             └─(expired / stale)─┤
-#             │ │   │                             └─▶ clarifying ─┤
-#             │ │   └── delivering ◀── finalizing ◀───────────────┘
+#             │ │   │      routing ─▶ assembling ─┬─▶ running ─[done]─▶ settling ─┬─────────────┐
+#             │ │   │                             │      │  ⟲ events (below)  [handoff] ▼        │
+#             │ │   │                             │      │                   handing_off ─[done]─┤
+#             │ │   │                             │      └─[stopped / timeout / start_failed]─────┤
+#             │ │   │                             ├─▶ resuming ─┬─▶ running                       │
+#             │ │   │                             │             └─(expired / stale)───────────────┤
+#             │ │   │                             └─▶ clarifying ───────────────────────────────────┤
+#             │ │   └── delivering ◀── finalizing ◀─────────────────────────────────────────────────┘
+#             │ │        └─[pending_retire]─▶ retiring   └─[jobs_to_relay]─▶ relaying
+#             │ │        (a deferred_message is re-sent to this entity as a user_message)
 #             │ │
 #             │ ├─ compacted / titled (internal: applied, idle is not left)
 #             │ ├─ subagent_event ─▶ relaying ─▶ idle      (init ─[jobs to relay]─▶ relaying too)
@@ -61,16 +66,30 @@
 # (the job's report wakes it). meta.jobs mirrors the active jobs; no retire while
 # one is active.
 #
-# THE QUEUE IS TEMPORAL'S, NOT OURS. The state machine processes one event at a
-# time and runs a whole transition chain (on_enter + automatic transitions)
-# before it reads the next (workflow_engine `_event_loop`). A user_message that
-# arrives mid-turn therefore waits in the signal buffer and is handled once the
-# machine settles in `idle` -- there is no "turn state" in which it could be
-# enqueued, so design §6.10.2's queue rows cannot fire as written. Depth is
-# enforced from timestamps instead (classify-message): agent-cli stamps
-# `sent_at`; a message sent before the PREVIOUS turn even started has waited
-# behind two turns and is answered `busy` (max_queued_messages 1), and with
-# max_queued_messages 0 any message sent during a turn is.
+# THE TURN RUNS BESIDE THE MACHINE, NOT IN IT. The state machine processes one
+# event at a time and runs a whole transition chain (on_enter + automatic
+# transitions) before it reads the next (P17). So the profile is NOT run inside a
+# chain: `running` starts `profile-runner` as an `async` child and returns, and the
+# machine waits in `running` (then `handing_off` for a handoff) reading events:
+#   profile_result  the runner's report, matched by run_id   → settling → finalizing
+#   user_message    stop_turn → the run is cancelled (builtin.workflow.cancel) and the
+#                   turn finalized as `cancelled`; keep_turn → nothing; anything else
+#                   is answered `turn_running` (stop it, or let it finish?) and kept
+#                   in deferred_message, re-sent to this entity by delivering (so it
+#                   starts a fresh chain from idle: a chain may not revisit `running`)
+#   sys.timer.tick  every 15 s (fixed: timer timeouts are evaluated when the machine is
+#                   built, not on entry): every limits.turn_remind_sec a `long_running`
+#                   progress event; past limits.turn_budget_sec cancel, `cancelled`
+#   subagent_event / retire  remembered, acted on after delivering
+#   compacted / titled / ping  applied as in idle
+# The machine DROPS an event no transition from the current state matches, which
+# is why every event type has a handler in running and handing_off. A message that
+# arrives during the other (automatic) states of a turn waits in Temporal's signal
+# buffer and is handled in `running` or `idle`; depth is enforced from timestamps
+# (classify-message): agent-cli stamps `sent_at`; a message sent before the
+# PREVIOUS turn even started has waited behind two turns and is answered `busy`
+# (max_queued_messages 1), and with max_queued_messages 0 any message sent during a
+# turn is. A deferred message is never answered busy.
 #
 # THE BODY IS ONE state_machine (P5): `checkpoint_policy` only resumes when the
 # machine IS the body. `idle` checkpoints (continue-as-new) with the data
@@ -92,10 +111,10 @@
 # janitor retires the row once it is idle past `retire_after_idle_sec` (a throwaway
 # session still retires itself, at the same tick).
 #
-# Profile runs are `sync` children with
-# `on_error: {catch: true}` on the calling task. A sync child that overruns its
-# run timeout raises in the PARENT (P19); the task's on_error catches that too,
-# so neither can fail this entity.
+# Profile runs are `async` children (profile-runner), which run the profile as a
+# `sync` grandchild with `on_error: {catch: true}` and always report a
+# profile_result: neither a failing profile nor its timeout can fail this entity.
+# An async child is terminated when this entity ends.
 #
 # Events (topic agent-session)
 #   in   user_message {message, message_id, caller_workflow_id, sent_at, progress?}
@@ -103,9 +122,16 @@
 #        (routed, running; the loop adds searching / thinking / calling), so a per-turn
 #        caller can show them -- the entity's own `progress#` stream events go to the
 #        trace of the turn that STARTED it, not this one.
+#        user_message with action {decision: stop_turn | keep_turn}: the answer to a
+#        `turn_running` reply (mid-turn); the message may be empty
 #        retire {}                                   admin-initiated retire
 #        subagent_event {job_id, kind, status}       a job reported (job-manager)
+#        profile_result {run_id, result}             profile-runner's report
 #   out  agent_answer {message_id, session_id, turn, status, answer, sources, route, timing}
+#        status adds `cancelled` (stopped / out of turn budget) and, for a message
+#        sent mid-turn, `turn_running` with pending_action {kind: turn_running,
+#        options: [stop_turn, keep_turn]}; kind: progress, progress.stage
+#        `long_running` {elapsed_sec, can_stop} is the reminder
 # ================================================================================
 
 header:
@@ -117,7 +143,7 @@ context:
   # future change reorders init; replaced by the resolved config in `init`.
   config:
     session: {idle_tick_sec: 600, idle_stop_sec: 600, checkpoint_sec: 240, apology_text: "Sorry, something went wrong while answering that. Please try again."}
-    limits: {turn_budget_sec: 110, max_queued_messages: 1, retire_after_idle_sec: 86400, retire_throwaway_after_idle_sec: 600}
+    limits: {turn_budget_sec: 1800, turn_remind_sec: 120, max_queued_messages: 1, retire_after_idle_sec: 86400, retire_throwaway_after_idle_sec: 600}
     memory: {short_term: {recent_turns: 6}}
   profiles: {}
   config_version:
@@ -187,6 +213,32 @@ context:
   limit_hit:
   handoff_target:
   handoff_fits: false
+  handoff_left: 0
+  first_profile:
+  # ── the run in flight (running / handing_off; profile-runner is async) ──
+  run_id: ""
+  run_workflow_id:
+  # done | stopped | timeout | start_failed; null while the run is in flight.
+  run_outcome:
+  handoff_running: false
+  turn_deadline_sec: 1800
+  profile_event: {}
+  midturn: {}
+  midturn_decision:
+  midturn_caller: ""
+  midturn_message_id: ""
+  midturn_status: ""
+  midturn_answer: ""
+  midturn_pending:
+  superseded_caller: ""
+  superseded_message_id: ""
+  remind_elapsed_sec: 0
+  next_remind_at_sec: 120
+  tick_action:
+  # A message that arrived mid-turn: the next turn, once this one is delivered.
+  deferred_message:
+  # A retire that arrived mid-turn: taken once the turn is delivered.
+  pending_retire:
   # ── async jobs (phase 3, §6.12) ──
   # Non-terminal jobs of this session ({job_id, status, profile, summary, ...}),
   # mirrored to meta.jobs; and the job ids `relaying` has to look at.
@@ -473,9 +525,11 @@ main:
                 - _sent_at: "{{ str(_d.get('sent_at') or '') }}"
                 - _max_q: "{{ int((config.get('limits') or {}).get('max_queued_messages') or 0) }}"
                 - was_queued#: "{{ bool(_sent_at and last_turn_ended_at and _sent_at < last_turn_ended_at) }}"
+                # A message deferred mid-turn (running's take-midturn) was told it
+                # would run next: never answered busy.
                 - _over_queue: >-
-                    {{ was_queued and (_max_q < 1
-                                       or bool(last_turn_started_at and _sent_at < last_turn_started_at)) }}
+                    {{ was_queued and _d.get('deferred') is not True
+                       and (_max_q < 1 or bool(last_turn_started_at and _sent_at < last_turn_started_at)) }}
                 - _action: "{{ _d.get('action') if isinstance(_d.get('action'), dict) else None }}"
                 - _invalid: "{{ (not _message.strip() and not _action) or not _message_id }}"
                 - accept#: "{{ not _over_queue and not _invalid }}"
@@ -880,8 +934,28 @@ main:
 
       # ════════════════════════════════════════════════════════════════════
       # RUNNING — the routed profile, within budget_sec (§6.10.3).
+      #
+      # The profile runs in `profile-runner`, started `async`: on_enter only starts
+      # it, and the machine goes back to reading events while it runs. The run ends
+      # in one of four ways, each recorded in `run_outcome` by an event handler
+      # (internal transitions below) and acted on by the automatic transitions:
+      #   done          profile_result for THIS run_id   → settling
+      #   stopped       the user's stop_turn             → finalizing
+      #   timeout       a tick past the turn budget      → finalizing
+      #   start_failed  the runner could not be started  → finalizing
+      # Meanwhile the tick tells the caller every turn_remind_sec that the turn is
+      # still running, and any other message is answered `turn_running` and kept in
+      # `deferred_message` (see take-midturn). Every event type the session receives
+      # has a handler here: an event no transition matches is DROPPED (P17).
       # ════════════════════════════════════════════════════════════════════
       - name: running
+        # A FIXED tick: a timer's timeout_sec is evaluated once, when the machine is
+        # built at workflow start (from the seeded context), not when the state is
+        # entered -- so it cannot follow the resolved config. plan-tick compares the
+        # turn's elapsed time with limits.turn_remind_sec / turn_budget_sec instead.
+        timers:
+          - name: tick
+            timeout_sec: 15
         on_enter:
           tasks:
             - task_name: prepare-turn
@@ -897,15 +971,23 @@ main:
                 # mismatch must never fail a turn.
                 - _received: "{{ dt.datetime.fromisoformat(turn_ctx.get('received_at') or now().isoformat()).replace(tzinfo=None) }}"
                 - _elapsed: "{{ max(0.0, (now().replace(tzinfo=None) - _received).total_seconds()) }}"
+                # What is left of the turn budget (caps the profile's budget).
+                - turn_deadline_sec: "{{ int(max(5, (_limits.get('turn_budget_sec') or 1800) - _elapsed)) }}"
                 # min(profile budget, turn budget left); never below 5s, so a
                 # late message still gets a (failing, persisted) attempt.
                 # limits.profile_budget_sec (agent tier, optional) EXTENDS every profile's
-                # budget, for a slow model; the turn budget still caps it.
+                # budget, for a slow model or long work; the turn budget still caps it.
                 - budget_sec#: >-
                     {{ int(max(5, min(max(profile.get('budget_sec') or 40, int(_limits.get('profile_budget_sec') or 0)),
-                                      (_limits.get('turn_budget_sec') or 110) - _elapsed))) }}
+                                      turn_deadline_sec))) }}
+                # A fresh id per run: a result from a stopped run is ignored.
+                - run_id: "{{ str(uuid4()).replace('-', '') }}"
+                - run_outcome:
+                - run_workflow_id:
+                - handoff_running: false
+                # Seconds since the message when the next `long_running` reminder is due.
+                - next_remind_at_sec: "{{ max(5, int(_limits.get('turn_remind_sec') or 120)) }}"
 
-            # Bounded by budget_sec, and unable to fail the entity (see header).
             - task_name: send-progress-running
               skip_if: "{{ not (turn_ctx.get('progress') and turn_ctx.get('caller_workflow_id')) }}"
               emit_event:
@@ -919,60 +1001,66 @@ main:
               on_error: {catch: true}
 
             # kind: loop → agent-loop; kind: wfspec → the profile's own wfspec, same contract
-            # (§6.8.5). finalizing normalises whatever comes back.
+            # (§6.8.5). profile-runner reports with profile_result; finalizing normalises it.
             - task_name: run-profile
               workflow:
-                ref: "{{ ((profile.get('wfspec') or {}).get('name') if profile.get('kind') == 'wfspec' else None) or 'agent-harness-loop/agent-loop' }}"
-                mode: sync
+                ref: profile-runner
+                mode: async
                 input:
-                  agent_id: "{{ agent_id }}"
-                  profile: "{{ profile }}"
-                  query: "{{ turn_ctx.get('message') }}"
-                  rewritten_query: "{{ router_result.get('rewritten_query') }}"
-                  router: "{{ {k: router_result.get(k) for k in ['route', 'sources', 'tags', 'confidence']} }}"
-                  context_bundle: "{{ context_bundle }}"
-                  config: "{{ config }}"
-                  resolved_refs: "{{ resolved_refs }}"
-                  budget_sec: "{{ budget_sec }}"
-                  resume: "{{ resume_input }}"
-                  session_id: "{{ session_id }}"
-                  turn: "{{ turn_count + 1 }}"
-                  tool_counts: "{{ tool_counts }}"
-                  # Where the loop sends its progress events (null: nobody asked).
-                  progress_to: >-
-                    {{ {'workflow_id': turn_ctx.get('caller_workflow_id'), 'message_id': turn_ctx.get('message_id')}
-                       if turn_ctx.get('progress') and turn_ctx.get('caller_workflow_id') else None }}
-                options:
-                  retry_policy:
-                    timeout_sec: "{{ int(budget_sec) }}"
-                    max_attempts: 1
+                  session_workflow_id: "{{ workflow_id }}"
+                  run_id: "{{ run_id }}"
+                  profile_ref: "{{ ((profile.get('wfspec') or {}).get('name') if profile.get('kind') == 'wfspec' else None) or 'agent-harness-loop/agent-loop' }}"
+                  # A backstop past the loop's own budget (it wraps up within budget_sec):
+                  # a stuck run is caught by the turn-budget tick first, with a clear answer.
+                  timeout_sec: "{{ int(budget_sec) + 30 }}"
+                  profile_input:
+                    agent_id: "{{ agent_id }}"
+                    profile: "{{ profile }}"
+                    query: "{{ turn_ctx.get('message') }}"
+                    rewritten_query: "{{ router_result.get('rewritten_query') }}"
+                    router: "{{ {k: router_result.get(k) for k in ['route', 'sources', 'tags', 'confidence']} }}"
+                    context_bundle: "{{ context_bundle }}"
+                    config: "{{ config }}"
+                    resolved_refs: "{{ resolved_refs }}"
+                    budget_sec: "{{ budget_sec }}"
+                    resume: "{{ resume_input }}"
+                    session_id: "{{ session_id }}"
+                    turn: "{{ turn_count + 1 }}"
+                    tool_counts: "{{ tool_counts }}"
+                    # Where the loop sends its progress events (null: nobody asked).
+                    progress_to: >-
+                      {{ {'workflow_id': turn_ctx.get('caller_workflow_id'), 'message_id': turn_ctx.get('message_id')}
+                         if turn_ctx.get('progress') and turn_ctx.get('caller_workflow_id') else None }}
               output:
                 set:
-                  - result: >-
-                      {{ _ if isinstance(_, dict)
-                         else {'status': 'error',
-                               'trace': {'error': {'code': 'profile_failed',
-                                                   'message': 'agent-loop returned ' + str(_)[:480]}}} }}
+                  - run_workflow_id#: "{{ _ }}"
               on_error:
                 catch: true
                 do:
                   set:
+                    - run_outcome: start_failed
                     - result:
                         status: error
                         trace:
                           error:
                             code: profile_failed
-                            message: "{{ str(_.get('error_message'))[:500] }}"
+                            message: "{{ 'could not start the profile run: ' + str(_.get('error_message'))[:460] }}"
 
-            # Explicit handoff (§6.8.4): once, to an available profile whose estimated_sec
-            # fits what is left of the turn; otherwise the first answer, plus a hint.
+      # ════════════════════════════════════════════════════════════════════
+      # SETTLING — the run's result is in: explicit handoff (§6.8.4), once, to an
+      # available profile whose estimated_sec fits what is left of the turn (run
+      # in handing_off); otherwise the first answer, plus a hint.
+      # ════════════════════════════════════════════════════════════════════
+      - name: settling
+        on_enter:
+          tasks:
             - task_name: plan-handoff
               set:
                 - _h: "{{ result.get('handoff') if isinstance(result, dict) and result.get('status') == 'handoff' and isinstance(result.get('handoff'), dict) else {} }}"
                 - handoff_target#: "{{ str(_h.get('profile') or '') or None }}"
                 - _limits: "{{ config.get('limits') or {} }}"
                 - _received: "{{ dt.datetime.fromisoformat(turn_ctx.get('received_at') or now().isoformat()).replace(tzinfo=None) }}"
-                - handoff_left: "{{ int((_limits.get('turn_budget_sec') or 110) - max(0.0, (now().replace(tzinfo=None) - _received).total_seconds())) }}"
+                - handoff_left: "{{ int((_limits.get('turn_budget_sec') or 1800) - max(0.0, (now().replace(tzinfo=None) - _received).total_seconds())) }}"
                 - handoff_fits#: >-
                     {{ handoff_target is not None and handoff_target != profile.get('name')
                        and handoff_target in [a.get('name') for a in available] and handoff_target in profiles
@@ -981,36 +1069,43 @@ main:
 
             - task_name: run-handoff-profile
               skip_if: "{{ not handoff_fits }}"
+              set:
+                - run_id: "{{ str(uuid4()).replace('-', '') }}"
+                - run_outcome:
+                - run_workflow_id:
+
+            - task_name: start-handoff-profile
+              skip_if: "{{ not handoff_fits }}"
               workflow:
-                ref: "{{ ((profiles[handoff_target].get('wfspec') or {}).get('name') if profiles[handoff_target].get('kind') == 'wfspec' else None) or 'agent-harness-loop/agent-loop' }}"
-                mode: sync
+                ref: profile-runner
+                mode: async
                 input:
-                  agent_id: "{{ agent_id }}"
-                  profile: "{{ profiles[handoff_target] }}"
-                  query: "{{ turn_ctx.get('message') }}"
-                  rewritten_query: "{{ router_result.get('rewritten_query') }}"
-                  router: "{{ {k: router_result.get(k) for k in ['route', 'sources', 'tags', 'confidence']} }}"
-                  context_bundle: "{{ context_bundle }}"
-                  config: "{{ config }}"
-                  resolved_refs: "{{ resolved_refs }}"
-                  budget_sec: "{{ max(5, handoff_left - 5) }}"
-                  session_id: "{{ session_id }}"
-                  turn: "{{ turn_count + 1 }}"
-                  tool_counts: "{{ tool_counts }}"
-                  # Where the loop sends its progress events (null: nobody asked).
-                  progress_to: >-
-                    {{ {'workflow_id': turn_ctx.get('caller_workflow_id'), 'message_id': turn_ctx.get('message_id')}
-                       if turn_ctx.get('progress') and turn_ctx.get('caller_workflow_id') else None }}
-                options:
-                  retry_policy:
-                    timeout_sec: "{{ max(5, handoff_left - 5) }}"
-                    max_attempts: 1
+                  session_workflow_id: "{{ workflow_id }}"
+                  run_id: "{{ run_id }}"
+                  profile_ref: "{{ ((profiles[handoff_target].get('wfspec') or {}).get('name') if profiles[handoff_target].get('kind') == 'wfspec' else None) or 'agent-harness-loop/agent-loop' }}"
+                  timeout_sec: "{{ max(5, handoff_left - 5) + 30 }}"
+                  profile_input:
+                    agent_id: "{{ agent_id }}"
+                    profile: "{{ profiles[handoff_target] }}"
+                    query: "{{ turn_ctx.get('message') }}"
+                    rewritten_query: "{{ router_result.get('rewritten_query') }}"
+                    router: "{{ {k: router_result.get(k) for k in ['route', 'sources', 'tags', 'confidence']} }}"
+                    context_bundle: "{{ context_bundle }}"
+                    config: "{{ config }}"
+                    resolved_refs: "{{ resolved_refs }}"
+                    budget_sec: "{{ max(5, handoff_left - 5) }}"
+                    session_id: "{{ session_id }}"
+                    turn: "{{ turn_count + 1 }}"
+                    tool_counts: "{{ tool_counts }}"
+                    # Where the loop sends its progress events (null: nobody asked).
+                    progress_to: >-
+                      {{ {'workflow_id': turn_ctx.get('caller_workflow_id'), 'message_id': turn_ctx.get('message_id')}
+                         if turn_ctx.get('progress') and turn_ctx.get('caller_workflow_id') else None }}
               output:
                 set:
-                  - result: >-
-                      {{ dict(_, trace=dict(_.get('trace') or {}, handoff={'from': first_profile, 'to': handoff_target, 'reason': (result.get('handoff') or {}).get('reason')}))
-                         if isinstance(_, dict) else result }}
-                  - profile: "{{ profiles[handoff_target] }}"
+                  - run_workflow_id#: "{{ _ }}"
+                  - handoff_running: true
+              # Not started: the first answer stands, as when the handoff run failed.
               on_error:
                 catch: true
 
@@ -1024,6 +1119,18 @@ main:
                                     + ('For this, try ' + _slash[0] + ' -- it was too long to start in this turn.' if _slash
                                        else 'The ' + handoff_target + ' profile could answer this, but it does not fit in this turn.')).strip(),
                             trace=dict(result.get('trace') or {}, handoff={'from': first_profile, 'to': handoff_target, 'run': False})) }}
+
+      # ════════════════════════════════════════════════════════════════════
+      # HANDING_OFF — the handoff target runs; the same events as in running.
+      # ════════════════════════════════════════════════════════════════════
+      - name: handing_off
+        # A FIXED tick: a timer's timeout_sec is evaluated once, when the machine is
+        # built at workflow start (from the seeded context), not when the state is
+        # entered -- so it cannot follow the resolved config. plan-tick compares the
+        # turn's elapsed time with limits.turn_remind_sec / turn_budget_sec instead.
+        timers:
+          - name: tick
+            timeout_sec: 15
 
       # ════════════════════════════════════════════════════════════════════
       # RESUMING — the reply to the pending action (§6.10.3, §6.11).
@@ -1227,9 +1334,11 @@ main:
             - task_name: finalize-turn
               set:
                 - _res: "{{ result if isinstance(result, dict) else {} }}"
-                - _status: "{{ _res.get('status') if _res.get('status') in ['ok', 'declined', 'clarify', 'needs_approval', 'async_started', 'handoff', 'error'] else 'error' }}"
+                # cancelled: the user stopped the turn, or it ran out of turn budget (running);
+                # its answer is the fixed text set there, never the apology.
+                - _status: "{{ _res.get('status') if _res.get('status') in ['ok', 'declined', 'clarify', 'needs_approval', 'async_started', 'handoff', 'error', 'cancelled'] else 'error' }}"
                 - turn_route: "{{ router_result.get('route') if router_result.get('route') in ['clarify', 'pending_reply'] else profile.get('name') }}"
-                - turn_status#: "{{ 'error' if (_status == 'ok' and not _res.get('answer')) else _status }}"
+                - turn_status#: "{{ 'error' if (_status in ['ok', 'cancelled'] and not _res.get('answer')) else _status }}"
                 # A failed turn gets the fixed apology (§11.2) and is still
                 # persisted.
                 - _pa: "{{ _res.get('pending_action') if isinstance(_res.get('pending_action'), dict) else {} }}"
@@ -1672,8 +1781,38 @@ main:
               on_error:
                 catch: true
 
+            # A message deferred mid-turn (running's classify-midturn) is sent to this
+            # entity again, so it starts a fresh transition chain from idle: taking it
+            # in this chain would revisit `running`, which the engine refuses (P17).
+            - task_name: requeue-deferred
+              skip_if: "{{ deferred_message is None or pending_retire is not None }}"
+              emit_event:
+                target_workflow_id: "{{ workflow_id }}"
+                topic: agent-session
+                event_type: user_message
+                data: "{{ deferred_message }}"
+              on_error: {catch: true}
+
+            # Retired mid-turn: the deferred message will not be answered by this entity.
+            - task_name: reply-deferred-retired
+              skip_if: "{{ not (isinstance(deferred_message, dict) and pending_retire is not None and deferred_message.get('caller_workflow_id')) }}"
+              emit_event:
+                target_workflow_id: "{{ deferred_message.get('caller_workflow_id') }}"
+                topic: agent-session
+                event_type: agent_answer
+                data:
+                  message_id: "{{ deferred_message.get('message_id') }}"
+                  session_id: "{{ session_id }}"
+                  turn:
+                  status: busy
+                  answer: "This conversation was closed before your message could be answered. Please send it again."
+                  sources: []
+                  route:
+              on_error: {catch: true}
+
             - task_name: end-turn
               set:
+                - deferred_message:
                 - write_failed#: "{{ not (isinstance(commit_result, dict) and commit_result.get('ok') == True) }}"
                 - progress#: "{{ {'stage': 'answered', 'turn': turn_no} }}"
                 # In memory the turn happened either way, so turn numbers stay
@@ -2154,9 +2293,241 @@ main:
         trigger:
           condition: "{{ resume_input is None }}"
 
+      # ── the turn in flight (running / handing_off) ──────────────────────────
+      # Each handler records what happened (run_outcome, deferred_message, ...) in
+      # a named `set` step; the automatic transitions after it act on that. The
+      # engine evaluates a state's automatic transitions after an internal one too.
+      - from_state: [running, handing_off]
+        to_state:
+        trigger:
+          event_type: profile_result
+          action:
+            tasks:
+              # Copied out of `event` (reserved in callbacks) so the decision is testable.
+              - task_name: take-profile-result
+                set:
+                  - profile_event: "{{ event.get('data') or {} }}"
+              - task_name: apply-profile-result
+                set:
+                  - _pe: "{{ profile_event if isinstance(profile_event, dict) else {} }}"
+                  - _r: "{{ _pe.get('result') if isinstance(_pe.get('result'), dict) else {'status': 'error', 'trace': {'error': {'code': 'profile_failed', 'message': 'the profile run reported no result'}}} }}"
+                  # Only THIS run's result counts: a stopped run may still report.
+                  - _current#: "{{ bool(run_id) and _pe.get('run_id') == run_id and run_outcome is None }}"
+                  # A handoff run that failed keeps the first answer (as a raised
+                  # sync run did before); a handoff answer records where it came from.
+                  - _handoff_failed: "{{ (((_r.get('trace') or {}).get('error')) or {}).get('code') == 'profile_failed' }}"
+                  - result: >-
+                      {{ result if not _current else
+                         _r if not handoff_running else
+                         result if _handoff_failed else
+                         dict(_r, trace=dict(_r.get('trace') or {}, handoff={'from': first_profile, 'to': handoff_target, 'reason': (result.get('handoff') or {}).get('reason')})) }}
+                  - profile: "{{ profiles[handoff_target] if _current and handoff_running and not _handoff_failed else profile }}"
+                  - run_outcome#: "{{ 'done' if _current else run_outcome }}"
+                # A transition action that raises ends the entity: degrade to a failed turn.
+                on_error:
+                  catch: true
+                  do:
+                    set:
+                      - result: "{{ {'status': 'error', 'trace': {'error': {'code': 'profile_failed', 'message': 'could not read the profile result: ' + str(_.get('error_message'))[:400]}}} }}"
+                      - run_outcome: "{{ run_outcome or 'done' }}"
+
+      # A message while the turn runs (§6.10.3): stop_turn / keep_turn answer the
+      # question below; anything else is answered `turn_running` -- stop the turn,
+      # or let it finish -- and kept as deferred_message (one slot, the newest wins),
+      # which delivering re-sends to this entity once this turn is delivered.
+      - from_state: [running, handing_off]
+        to_state:
+        trigger:
+          event_type: user_message
+          action:
+            tasks:
+              - task_name: take-midturn
+                set:
+                  - midturn: "{{ event.get('data') or {} }}"
+              - task_name: classify-midturn
+                set:
+                  - _d: "{{ midturn if isinstance(midturn, dict) else {} }}"
+                  - _action: "{{ _d.get('action') if isinstance(_d.get('action'), dict) else {} }}"
+                  - _decision: "{{ str(_action.get('decision') or '') }}"
+                  - _message_id: "{{ str(_d.get('message_id') or '') }}"
+                  - midturn_decision#: >-
+                      {{ 'invalid' if not _message_id else
+                         'stop' if _decision == 'stop_turn' else
+                         'keep' if _decision == 'keep_turn' else
+                         'invalid' if not (str(_d.get('message') or '').strip() or _action) else
+                         'defer' }}
+                  - midturn_caller: "{{ str(_d.get('caller_workflow_id') or '') }}"
+                  - midturn_message_id: "{{ _message_id }}"
+                  - _elapsed: "{{ int(max(0.0, (now().replace(tzinfo=None) - dt.datetime.fromisoformat(turn_ctx.get('received_at') or now().isoformat()).replace(tzinfo=None)).total_seconds())) }}"
+                  - midturn_status: "{{ {'stop': 'ok', 'keep': 'ok', 'defer': 'turn_running'}.get(midturn_decision, 'error') }}"
+                  - midturn_answer: >-
+                      {{ 'Stopping the current turn.' if midturn_decision == 'stop' else
+                         'OK, I will keep working on it.' if midturn_decision == 'keep' else
+                         ('I am still working on your previous message (' + str(_elapsed) + 's so far). '
+                          + 'Should I stop it and move on to this one? Otherwise I will answer this one when it is done.')
+                         if midturn_decision == 'defer' else
+                         'The message was empty or had no message_id.' }}
+                  - midturn_pending: >-
+                      {{ {'id': 'turn_running', 'kind': 'turn_running', 'summary': 'A turn is still running',
+                          'options': ['stop_turn', 'keep_turn']} if midturn_decision == 'defer' else None }}
+                  # One slot: a newer message replaces the deferred one, whose caller
+                  # is told so (it would otherwise wait for an answer never coming).
+                  - _old: "{{ deferred_message if isinstance(deferred_message, dict) and midturn_decision == 'defer' else {} }}"
+                  - superseded_caller: "{{ str(_old.get('caller_workflow_id') or '') }}"
+                  - superseded_message_id: "{{ str(_old.get('message_id') or '') }}"
+                  - deferred_message: "{{ dict(_d, deferred=True) if midturn_decision == 'defer' else deferred_message }}"
+                  - run_outcome: "{{ 'stopped' if midturn_decision == 'stop' and run_outcome is None else run_outcome }}"
+                  - result: "{{ {'status': 'cancelled', 'answer': 'Stopped.', 'trace': {'error': {'code': 'turn_stopped', 'message': 'stopped by the user'}}} if midturn_decision == 'stop' else result }}"
+                # A transition action that raises ends the entity: drop the message instead.
+                on_error:
+                  catch: true
+                  do:
+                    set:
+                      - midturn_decision: invalid
+                      - midturn_caller: ""
+                      - superseded_caller: ""
+                      - superseded_message_id: ""
+              - task_name: reply-midturn
+                skip_if: "{{ not midturn_caller }}"
+                emit_event:
+                  target_workflow_id: "{{ midturn_caller }}"
+                  topic: agent-session
+                  event_type: agent_answer
+                  data:
+                    message_id: "{{ midturn_message_id }}"
+                    session_id: "{{ session_id }}"
+                    turn:
+                    status: "{{ midturn_status }}"
+                    answer: "{{ midturn_answer }}"
+                    sources: []
+                    route:
+                    pending_action: "{{ midturn_pending }}"
+                on_error: {catch: true}
+              - task_name: reply-superseded
+                skip_if: "{{ not (superseded_caller and superseded_message_id) }}"
+                emit_event:
+                  target_workflow_id: "{{ superseded_caller }}"
+                  topic: agent-session
+                  event_type: agent_answer
+                  data:
+                    message_id: "{{ superseded_message_id }}"
+                    session_id: "{{ session_id }}"
+                    turn:
+                    status: busy
+                    answer: "Skipped: a newer message replaced this one while the earlier turn was running."
+                    sources: []
+                    route:
+                on_error: {catch: true}
+              - task_name: cancel-run-on-stop
+                skip_if: "{{ not (midturn_decision == 'stop' and run_workflow_id) }}"
+                activity:
+                  type: builtin.workflow.cancel
+                  input:
+                    workflow_id: "{{ run_workflow_id }}"
+                    reason: stopped by the user
+                on_error: {catch: true}
+
+      # Every tick while the turn runs: past limits.turn_budget_sec the run is
+      # stopped and the turn answered `cancelled`; else every limits.turn_remind_sec
+      # its caller hears it is still running (a UI shows "still working -- stop?").
+      - from_state: [running, handing_off]
+        to_state:
+        trigger:
+          event_type: sys.timer.tick
+          action:
+            tasks:
+              - task_name: plan-tick
+                set:
+                  - _limits: "{{ config.get('limits') or {} }}"
+                  - _budget: "{{ int(_limits.get('turn_budget_sec') or 1800) }}"
+                  - _remind: "{{ max(5, int(_limits.get('turn_remind_sec') or 120)) }}"
+                  - _elapsed: "{{ int(max(0.0, (now().replace(tzinfo=None) - dt.datetime.fromisoformat(turn_ctx.get('received_at') or now().isoformat()).replace(tzinfo=None)).total_seconds())) }}"
+                  - tick_action#: >-
+                      {{ None if run_outcome is not None else
+                         'timeout' if _elapsed >= _budget else
+                         'remind' if _elapsed >= next_remind_at_sec else None }}
+                  - remind_elapsed_sec: "{{ _elapsed }}"
+                  - next_remind_at_sec: "{{ (_elapsed // _remind + 1) * _remind if tick_action == 'remind' else next_remind_at_sec }}"
+                  - run_outcome: "{{ 'timeout' if tick_action == 'timeout' else run_outcome }}"
+                  - result: >-
+                      {{ {'status': 'cancelled',
+                          'answer': 'This took longer than the ' + (str(_budget // 60) + ' minutes' if _budget >= 120 else str(_budget) + ' seconds')
+                                    + ' one turn may take, so I stopped it. Try a narrower request, or ask an admin to raise the turn budget.',
+                          'trace': {'error': {'code': 'turn_timeout', 'message': 'turn budget of ' + str(_budget) + 's exhausted'}}}
+                         if tick_action == 'timeout' else result }}
+                # A transition action that raises ends the entity: skip this tick.
+                on_error:
+                  catch: true
+                  do:
+                    set:
+                      - tick_action:
+              - task_name: send-reminder
+                skip_if: "{{ not (tick_action == 'remind' and turn_ctx.get('caller_workflow_id')) }}"
+                emit_event:
+                  target_workflow_id: "{{ turn_ctx.get('caller_workflow_id') }}"
+                  topic: agent-session
+                  event_type: agent_answer
+                  data:
+                    message_id: "{{ turn_ctx.get('message_id') }}"
+                    kind: progress
+                    progress: "{{ {'stage': 'long_running', 'elapsed_sec': remind_elapsed_sec, 'can_stop': True, 'profile': (profile or {}).get('name')} }}"
+                on_error: {catch: true}
+              - task_name: cancel-run-on-timeout
+                skip_if: "{{ not (tick_action == 'timeout' and run_workflow_id) }}"
+                activity:
+                  type: builtin.workflow.cancel
+                  input:
+                    workflow_id: "{{ run_workflow_id }}"
+                    reason: turn budget exhausted
+                on_error: {catch: true}
+
+      # A job reported while the turn runs: relayed once the turn is delivered.
+      - from_state: [running, handing_off]
+        to_state:
+        trigger:
+          event_type: subagent_event
+          action:
+            task_name: keep-subagent-event
+            set:
+              - _jid: "{{ str((event.get('data') or {}).get('job_id') or '') }}"
+              - jobs_to_relay: "{{ jobs_to_relay + [_jid] if re.match('^[A-Za-z0-9_.-]{1,64}$', _jid) and _jid not in jobs_to_relay else jobs_to_relay }}"
+            on_error: {catch: true}
+
+      # A retire while the turn runs: the turn finishes (or is stopped) first.
+      - from_state: [running, handing_off]
+        to_state:
+        trigger:
+          event_type: retire
+          action:
+            task_name: keep-retire
+            set:
+              - pending_retire: "{{ {'deleted': (event.get('data') or {}).get('deleted') is True} }}"
+            on_error: {catch: true}
+
+      - from_state: running
+        to_state: settling
+        trigger:
+          condition: "{{ run_outcome == 'done' }}"
+
       - from_state: running
         to_state: finalizing
-        trigger: {}
+        trigger:
+          condition: "{{ run_outcome in ['stopped', 'timeout', 'start_failed'] }}"
+
+      - from_state: settling
+        to_state: handing_off
+        trigger:
+          condition: "{{ handoff_running }}"
+
+      - from_state: settling
+        to_state: finalizing
+        trigger:
+          condition: "{{ not handoff_running }}"
+
+      - from_state: handing_off
+        to_state: finalizing
+        trigger:
+          condition: "{{ run_outcome is not None }}"
 
       - from_state: clarifying
         to_state: finalizing
@@ -2168,7 +2539,7 @@ main:
 
       # Off-path results (internal transitions: idle is not left, its timers run on).
       # A summary is applied only when newer than the one held (§6.10.6).
-      - from_state: idle
+      - from_state: [idle, running, handing_off]
         to_state:
         trigger:
           event_type: compacted
@@ -2197,7 +2568,7 @@ main:
                 on_error:
                   catch: true
 
-      - from_state: idle
+      - from_state: [idle, running, handing_off]
         to_state:
         trigger:
           event_type: titled
@@ -2218,13 +2589,32 @@ main:
                 on_error:
                   catch: true
 
+      # After the answer: a retire that arrived mid-turn, else job results that
+      # arrived mid-turn, else idle. (A deferred message was re-sent in delivering.)
+      - from_state: delivering
+        to_state: retiring
+        trigger:
+          condition: "{{ pending_retire is not None }}"
+          action:
+            task_name: stop-for-pending-retire
+            set:
+              - stop_reason#: retire_requested
+              - session_deleted#: "{{ (pending_retire or {}).get('deleted') is True }}"
+              - pending_retire:
+
+      - from_state: delivering
+        to_state: relaying
+        trigger:
+          condition: "{{ pending_retire is None and bool(jobs_to_relay) }}"
+
       - from_state: delivering
         to_state: idle
-        trigger: {}
+        trigger:
+          condition: "{{ pending_retire is None and not jobs_to_relay }}"
 
       # The janitor's liveness probe (agent-janitor): a signal that only proves the
       # entity runs. Internal, so idle is not left and its timers run on.
-      - from_state: idle
+      - from_state: [idle, running, handing_off]
         to_state:
         trigger:
           event_type: ping
@@ -2262,8 +2652,8 @@ main:
         trigger:
           condition: "{{ not retire_due and not stop_due }}"
 
-      # Admin delete / retire (§6.10.2). Only from idle: a turn in flight
-      # finishes first, and the event waits in the buffer until then.
+      # Admin delete / retire (§6.10.2). From idle; a retire during a turn is kept
+      # (keep-retire) and taken after delivering, so the turn finishes first.
       - from_state: idle
         to_state: retiring
         trigger:

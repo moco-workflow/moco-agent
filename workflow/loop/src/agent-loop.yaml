@@ -560,6 +560,8 @@ main:
                         - _data: "{{ (llm_result.get('data') or {}) if _ok else {} }}"
                         - _usage: "{{ _data.get('usage') or {} }}"
                         - _content: "{{ str(_data.get('content') or '') }}"
+                        # A thinking-mode model's reasoning goes back with its tool calls (llm-invoke header).
+                        - _reasoning: "{{ _data.get('reasoning_content') or None }}"
                         - step_calls#: >-
                             {{ [{'id': str(c.get('id') or ('call_' + str(step) + '_' + str(i))),
                                  'name': str(((c.get('function') or {}).get('name')) if isinstance(c.get('function'), dict) else (c.get('name') or '')),
@@ -577,7 +579,8 @@ main:
                                                              'function': {'name': c['name'],
                                                                           'arguments': c['arguments'] if isinstance(c['arguments'], str)
                                                                                        else json.dumps(c['arguments'] or {})}}
-                                                            for c in step_calls]}]
+                                                            for c in step_calls],
+                                             **({'reasoning_content': _reasoning} if _reasoning else {})}]
                                            if _ok and step_calls else []) }}
                         - usage: >-
                             {{ dict(usage, llm_calls=usage['llm_calls'] + int(_usage.get('calls') or 1),

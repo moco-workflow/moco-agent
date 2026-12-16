@@ -1,0 +1,82 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# PROFILE-RUNNER — one profile run for agent-session, as an `async` child (§6.10.3)
+# ================================================================================
+#
+#   in   {session_workflow_id, run_id, profile_ref, profile_input, timeout_sec}
+#   out  {run_id, result}          and the same as a `profile_result` event to the session
+#
+# agent-session starts this `async` in `running` and goes back to reading events, so a
+# turn in flight never blocks the state machine: the user can write, stop the turn, or be
+# reminded that it is taking long while it runs (design §6.10.3).
+#
+# It runs the profile wfspec (`profile_ref`: agent-loop or a `kind: wfspec` profile's
+# own wfspec) as a `sync` child with `profile_input` unchanged -- the profile contract
+# (§6.8.1) is the same as when the session called it directly -- and ALWAYS reports back
+# with a `profile_result` event carrying `run_id`, a caught failure and a run timeout
+# included, so the session never waits for a result that is not coming. The session
+# ignores a `profile_result` whose run_id is not the current run's (a stopped turn).
+#
+# A stop cancels this workflow (builtin.workflow.cancel from the session): the
+# profile run and its running activity are cancelled with it. The cancelled run may
+# still surface as a caught error and be reported -- verified live -- which is why the
+# session matches run_id and has already finished the turn itself.
+# ================================================================================
+
+header:
+  schema_version: 2.0.0
+  workflow_name: profile-runner
+
+context:
+  result: {}
+
+input:
+  session_workflow_id: ""
+  run_id: ""
+  profile_ref: agent-harness-loop/agent-loop
+  profile_input: {}
+  timeout_sec: 110
+
+output:
+  run_id: "{{ run_id }}"
+  result: "{{ result }}"
+
+main:
+  tasks:
+    - task_name: run-profile
+      workflow:
+        ref: "{{ profile_ref }}"
+        mode: sync
+        input: "{{ profile_input }}"
+        options:
+          retry_policy:
+            timeout_sec: "{{ max(5, int(timeout_sec)) }}"
+            max_attempts: 1
+      output:
+        set:
+          - result: >-
+              {{ _ if isinstance(_, dict)
+                 else {'status': 'error',
+                       'trace': {'error': {'code': 'profile_failed',
+                                           'message': 'the profile returned ' + str(_)[:480]}}} }}
+      on_error:
+        catch: true
+        do:
+          set:
+            - result:
+                status: error
+                trace:
+                  error:
+                    code: profile_failed
+                    message: "{{ str(_.get('error_message'))[:500] }}"
+
+    - task_name: report-result
+      emit_event:
+        target_workflow_id: "{{ session_workflow_id }}"
+        topic: agent-session
+        event_type: profile_result
+        data:
+          run_id: "{{ run_id }}"
+          result: "{{ result }}"
+      # A session that has gone (retired mid-turn) must not fail the run.
+      on_error: {catch: true}

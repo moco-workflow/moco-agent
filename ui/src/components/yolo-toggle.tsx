@@ -28,6 +28,7 @@ export function YoloToggle({ yolo, onChange, disabled }: YoloToggleProps) {
       type="button"
       role="switch"
       aria-checked={yolo}
+      aria-label="YOLO mode"
       onClick={toggle}
       disabled={disabled}
       title={yolo ? 'YOLO mode is on: tool calls run without approval. Click to turn off.' : 'Run tool calls without asking for approval'}
@@ -38,7 +39,7 @@ export function YoloToggle({ yolo, onChange, disabled }: YoloToggleProps) {
       }`}
     >
       <Zap className="h-3.5 w-3.5" />
-      YOLO
+      <span className="hidden sm:inline">YOLO</span>
     </button>
   );
 }

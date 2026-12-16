@@ -5,7 +5,7 @@
 #
 #   mode         in                         data out
 #   ──────────── ────────────────────────── ────────────────────────────────────────
-#   resolve      session_overrides?         {config, profiles, resolved_refs,
+#   resolve      session_overrides?, light? {config, profiles, resolved_refs,
 #                                            config_version, versions, tiers,
 #                                            user_settable}
 #   validate     scope, partial             {valid, errors: [{path, message}]}
@@ -22,6 +22,13 @@
 # The definition and its profiles come from `agent-registry load` (plan-03), which
 # also proves every extension exists and yields `resolved_refs`; this file adds
 # the stored tiers and the defaults.
+#
+# LIGHT (`resolve` only, `light: true`): the definition comes from `agent-registry
+# definition` instead -- no package catalogs, no profiles, no prompt resolution, so
+# no package-catalog run. `config` (access included) is the same; `profiles` and
+# `resolved_refs` are {}, `versions.harness` and `config_version` null, so nothing
+# can cache a light result. For admin reads that need only the config (access and
+# settings); the session, save and validate always do a full load.
 #
 # WHO MAY SET WHAT (§6.1.1), checked by `validate` on every save:
 #   agent    everything except agent_id, harness and access.namespace_admins (the
@@ -119,6 +126,7 @@ input:
   partial: {}
   patch: {}
   section:
+  light: false
 
 output:
   ok: "{{ ok }}"
@@ -135,6 +143,7 @@ functions:
       allowed_paths: {}
       model_roles: {}
       supported_schema_versions: []
+      light: false
     output:
       config: "{{ config }}"
       profiles: "{{ profiles }}"
@@ -150,7 +159,7 @@ functions:
           workflow:
             ref: agent-registry
             mode: inline
-            input: {mode: load, agent_id: "{{ agent_id }}"}
+            input: {mode: "{{ 'definition' if light else 'load' }}", agent_id: "{{ agent_id }}"}
           output:
             set:
               - reg: "{{ (_ or {}).get('data') or {} }}"
@@ -297,7 +306,7 @@ functions:
                 agent_row: "{{ (agent_row or {}).get('version') or 0 }}"
                 user_row: "{{ (user_row or {}).get('version') or 0 }}"
             - config_version#: >-
-                {{ 'd' + str(versions['harness']) + '+a' + str(versions['agent'])
+                {{ None if light else 'd' + str(versions['harness']) + '+a' + str(versions['agent'])
                    + '+g' + str(versions['agent_row']) + '+u' + str(versions['user_row']) }}
             - rows: {agent: "{{ agent_row }}", user: "{{ user_row }}"}
             - catalog: "{{ harness_defaults.get('catalog') or {} }}"
@@ -492,6 +501,7 @@ main:
           allowed_paths: "{{ allowed_paths }}"
           model_roles: "{{ model_roles }}"
           supported_schema_versions: "{{ supported_schema_versions }}"
+          light: "{{ mode == 'resolve' and light is True }}"
       output:
         set:
           - cur: "{{ _ }}"

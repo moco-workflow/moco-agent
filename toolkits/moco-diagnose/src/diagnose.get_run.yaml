@@ -1,0 +1,83 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# DIAGNOSE.GET_RUN — one of the caller's runs, read back from its Langfuse trace
+# ================================================================================
+# langfuse.get_trace, compact and size-bounded (by default only ERROR/WARNING observations and
+# their ancestors). OWNERSHIP: a trace whose user_id is not the calling user (__user_info__)
+# answers found: false, exactly like a missing trace, so nothing leaks about other users' runs.
+# found: false carries a hint: OTel export is batched, so a just-finished run may not be
+# ingested yet.
+# ================================================================================
+
+header:
+  schema_version: 2.0.0
+  workflow_name: diagnose.get_run
+  metadata:
+    tool:
+      name: diagnose_get_run
+      description: >-
+        Read one of the user's own moco runs from its Langfuse trace (trace_id from
+        diagnose_list_runs): status, latency, cost, scores and the steps (workflow, activity and
+        state spans) with their level, error message and input/output. By default only the failing
+        steps and their call path are returned; set errors_only false for every step. Use it to find
+        the root cause before fixing anything. found false means no such run for this user, or not
+        ingested yet (retry in a few seconds).
+      parameters:
+        type: object
+        properties:
+          trace_id: {type: string, description: "The run's trace id, from diagnose_list_runs."}
+          errors_only: {type: boolean, description: "Only ERROR/WARNING steps and their ancestors (default true)."}
+          include_io: {type: boolean, description: "Include each step's input/output/metadata (default true)."}
+          max_value_chars: {type: integer, description: "Truncate each input/output value to this many characters (default 1000, at most 4000)."}
+          max_observations: {type: integer, description: "At most this many steps (default 60, at most 200)."}
+        required: [trace_id]
+      side_effects: read
+      timeout_sec: 60
+
+input:
+  trace_id: ""
+  errors_only: true
+  include_io: true
+  max_value_chars: 1000
+  max_observations: 60
+
+context:
+  uid: ""
+  run: {}
+
+output:
+  found: "{{ bool(run.get('found')) }}"
+  trace_id: "{{ trace_id }}"
+  run: "{{ run if run.get('found') else None }}"
+  hint: >-
+    {{ None if run.get('found') else
+       'no run ' + str(trace_id) + ' for this user: check the id with diagnose_list_runs, or wait a few seconds and retry -- a run that just finished may not be ingested yet, and a run started without tracing is never recorded' }}
+
+main:
+  tasks:
+    - task_name: plan
+      set:
+        - uid: "{{ str(__user_info__.get('user_id') or '') }}"
+        - value_chars: "{{ min(4000, max(0, int(1000 if max_value_chars is None else max_value_chars))) }}"
+        - obs_limit: "{{ min(200, max(1, int(max_observations or 60))) }}"
+
+    - task_name: reject-bad-input
+      raise:
+        if: "{{ not uid or not trace_id or not re.match(r'^[A-Za-z0-9_-]{1,128}$', str(trace_id)) }}"
+        type: error
+        error_type: AbortError
+        message: "diagnose.get_run: needs a calling user and a trace_id (letters, digits, - and _), got '{{ str(trace_id)[:140] }}'"
+
+    - task_name: get-trace
+      activity:
+        type: langfuse.get_trace
+        input:
+          trace_id: "{{ str(trace_id) }}"
+          errors_only: "{{ bool(errors_only) }}"
+          include_io: "{{ bool(include_io) }}"
+          max_value_chars: "{{ value_chars }}"
+          max_observations: "{{ obs_limit }}"
+      output:
+        set:
+          # Another user's trace reads exactly like a missing one.
+          - run: "{{ _ if isinstance(_, dict) and _.get('found') and _.get('user_id') == uid else {'found': False} }}"

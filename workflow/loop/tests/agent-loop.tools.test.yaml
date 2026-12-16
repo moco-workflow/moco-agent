@@ -72,6 +72,40 @@ test_cases:
         - "{{ usage['llm_calls'] == 2 and usage['tool_calls'] == 1 and trace['tool_audit'] == [{'tool': 'k8s_pods', 'status': 'ok', 'version': 3}] }}"
         - "{{ [s['state'] for s in trace['steps']] == ['selecting', 'thinking', 'acting', 'thinking', 'checking'] }}"
 
+  # DeepSeek thinking mode rejects a follow-up whose tool-call message lacks the
+  # reasoning: the second think-step answers only if the replayed message carries it.
+  - id: reasoning-content-goes-back-with-the-tool-calls
+    input: {agent_id: ops, session_id: s1, turn: 3, profile: *react, query: "list pods in staging", config: *config, budget_sec: 60}
+    mocks:
+      - {step_name: resolve-tools, _: *policy}
+      - {step_name: select-tools, _: *selection}
+      - step_name: think-step
+        _: >-
+          {{ {'ok': True, 'data': {'content': '', 'reasoning_content': 'I need the pod list.', 'tool_calls': [{'id': 'c1', 'type': 'function', 'function': {'name': 'k8s_pods', 'arguments': '{"namespace": "staging"}'}}], 'usage': {'calls': 1}}}
+             if step == 0 else
+             {'ok': True, 'data': {'content': 'There is one pod: web-1.' if [m for m in messages if m.get('role') == 'assistant'][-1].get('reasoning_content') == 'I need the pod list.' else 'reasoning_content was dropped', 'tool_calls': [], 'usage': {'calls': 1}}} }}
+      - {step_name: execute-call, _: *pods_ok}
+    expect:
+      output:
+        - status: ok
+        - answer: "There is one pod: web-1."
+
+  - id: a-tool-call-without-reasoning-adds-no-key
+    input: {agent_id: ops, session_id: s1, turn: 3, profile: *react, query: "list pods in staging", config: *config, budget_sec: 60}
+    mocks:
+      - {step_name: resolve-tools, _: *policy}
+      - {step_name: select-tools, _: *selection}
+      - step_name: think-step
+        _: >-
+          {{ {'ok': True, 'data': {'content': '', 'tool_calls': [{'id': 'c1', 'type': 'function', 'function': {'name': 'k8s_pods', 'arguments': '{}'}}], 'usage': {'calls': 1}}}
+             if step == 0 else
+             {'ok': True, 'data': {'content': 'There is one pod: web-1.' if 'reasoning_content' not in [m for m in messages if m.get('role') == 'assistant'][-1] else 'unexpected reasoning_content key', 'tool_calls': [], 'usage': {'calls': 1}}} }}
+      - {step_name: execute-call, _: *pods_ok}
+    expect:
+      output:
+        - status: ok
+        - answer: "There is one pod: web-1."
+
   - id: max-steps-forces-a-final-answer-without-tools
     input: {agent_id: ops, session_id: s1, turn: 3, profile: *react, query: "loop forever", config: *config, budget_sec: 60}
     mocks:

@@ -6,12 +6,19 @@
 #   in              out
 #   ─────────────── ──────────────────────────────────────────────────────────
 #   package_name    {package, version, wfspecs: [workflow_name, ...]}
+#   package_names   {catalogs: {package: {package, version, wfspecs}}}  (batched)
 #
 # agent-registry's existence check (plan-03 step 5): a prompt, profile, hook or
 # provider "exists" when the version of its package that THIS user would get on
 # THIS stage contains it. The version is the targeted one
 # (get_targeted_wfspec_version, keyed by PACKAGE name, with exclude_files: only the
 # version is needed), then the package's file list.
+#
+# BATCHED: pass `package_names` to catalog several packages in ONE run (the
+# packages in parallel): agent-registry load needs three, and one sync child per
+# package made every resolve start three workflows in a row. With `package_names`
+# the output is only `catalogs`; `package`/`version`/`wfspecs` stay for the single
+# `package_name` form.
 #
 # WHY A SEPARATE WFSPEC, run as a `sync` child: the file list grows with the package.
 # Called inline, it would land in the caller's Temporal history (the session entity,
@@ -32,14 +39,66 @@ header:
 context:
   version:
   wfspecs: []
+  catalogs: {}
 
 input:
   package_name:
+  package_names: []
 
 output:
   package: "{{ package_name }}"
   version: "{{ version }}"
   wfspecs: "{{ wfspecs }}"
+  catalogs: "{{ catalogs }}"
+
+functions:
+
+  catalog-one:
+    input:
+      package_name:
+      stage:
+      uid:
+    output:
+      package: "{{ package_name }}"
+      version: "{{ version }}"
+      wfspecs: "{{ wfspecs }}"
+    main:
+      tasks:
+        - task_name: init-catalog
+          set:
+            - version: null
+            - wfspecs: []
+
+        - task_name: get-targeted-version
+          skip_if: '{{ not (bool(stage) and bool(uid) and bool(package_name)) }}'
+          activity:
+            type: builtin.deploy.query.get_targeted_wfspec_version
+            input:
+              wfspec_name: "{{ package_name }}"
+              user_id: "{{ uid }}"
+              stage_id: "{{ stage }}"
+              exclude_files: true
+            options:
+              retry_policy: {timeout_sec: 20, max_attempts: 2}
+          output:
+            set:
+              - version: >-
+                  {{ '.'.join(str(_.get(k)) for k in ['version_major', 'version_minor', 'version_patch'])
+                     if isinstance(_, dict) else None }}
+
+        - task_name: list-package-files
+          skip_if: "{{ version is None }}"
+          activity:
+            type: builtin.deploy.package.list_files
+            input:
+              package_id: "{{ package_name }}:{{ version }}"
+            options:
+              retry_policy: {timeout_sec: 20, max_attempts: 2}
+          output:
+            set:
+              - wfspecs: >-
+                  {{ sorted(set(f.get('workflow_name') for f in (_ if isinstance(_, list) else [])
+                                if isinstance(f, dict) and f.get('workflow_name'))) }}
 
 main:
   tasks:
@@ -47,34 +106,29 @@ main:
       set:
         - stage#: "{{ __sys_info__.get('tier') }}"
         - uid: "{{ __user_info__.get('user_id') }}"
+        - batched: "{{ isinstance(package_names, list) and bool(package_names) }}"
 
-    - task_name: get-targeted-version
-      skip_if: '{{ not (bool(stage) and bool(uid) and bool(package_name)) }}'
-      activity:
-        type: builtin.deploy.query.get_targeted_wfspec_version
-        input:
-          wfspec_name: "{{ package_name }}"
-          user_id: "{{ uid }}"
-          stage_id: "{{ stage }}"
-          exclude_files: true
-        options:
-          retry_policy: {timeout_sec: 20, max_attempts: 2}
+    - task_name: catalog-single
+      skip_if: "{{ batched }}"
+      workflow:
+        function: catalog-one
+        input: {package_name: "{{ package_name }}", stage: "{{ stage }}", uid: "{{ uid }}"}
       output:
         set:
-          - version#: >-
-              {{ '.'.join(str(_.get(k)) for k in ['version_major', 'version_minor', 'version_patch'])
-                 if isinstance(_, dict) else None }}
+          - version#: "{{ _['version'] }}"
+          - wfspecs: "{{ _['wfspecs'] }}"
 
-    - task_name: list-package-files
-      skip_if: "{{ version is None }}"
-      activity:
-        type: builtin.deploy.package.list_files
-        input:
-          package_id: "{{ package_name }}:{{ version }}"
-        options:
-          retry_policy: {timeout_sec: 20, max_attempts: 2}
+    - task_name: catalog-batch
+      skip_if: "{{ not batched }}"
+      loop:
+        in: "{{ sorted(set(str(p) for p in package_names if p)) }}"
+        foreach: pkg
+        execute_mode: parallel
+        do:
+          task_name: catalog-batch-one
+          workflow:
+            function: catalog-one
+            input: {package_name: "{{ pkg }}", stage: "{{ stage }}", uid: "{{ uid }}"}
       output:
         set:
-          - wfspecs#: >-
-              {{ sorted(set(f.get('workflow_name') for f in (_ if isinstance(_, list) else [])
-                            if isinstance(f, dict) and f.get('workflow_name'))) }}
+          - catalogs: "{{ {c['package']: c for c in (_ or []) if isinstance(c, dict)} }}"

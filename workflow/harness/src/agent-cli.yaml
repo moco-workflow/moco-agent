@@ -5,8 +5,19 @@
 #
 #   in   {agent_id?, message | question, session_id?, message_id?, eval_run?, action?, yolo?}
 #   out  {answer, sources, session_id, message_id, turn, workflow_id, route,
-#         status: ok|declined|needs_approval|async_started|error|clarify|busy,
+#         status: ok|declined|needs_approval|async_started|error|clarify|busy|cancelled,
 #         pending_action, clarify, job, setup}
+#
+# ASYNC USE (design §6.15.1). A UI starts this run with POST /api/workflow/start and
+# reads its event stream (/api/workflow/events/<trace_id>): `progress#` per stage,
+# then `turn_result#` = the output above, so the HTTP request never waits on the turn.
+# A message sent while an earlier turn runs is answered after it: meanwhile this run
+# logs progress {stage: turn_running, answer, pending_action: {kind: turn_running,
+# options: [stop_turn, keep_turn]}} and goes on waiting. The user's choice is another
+# call with action {decision: stop_turn | keep_turn} (empty message), answered at once;
+# a stopped turn is answered `cancelled` to the caller of that turn. While a turn runs past
+# limits.turn_remind_sec, progress {stage: long_running, elapsed_sec, can_stop} arrives
+# every turn_remind_sec.
 #
 # Start-or-signal the session entity `agent-session-<agent_id>-<uid>-<sid>`, then
 # wait for the `agent_answer` carrying THIS call's message_id (P16). Matching on
@@ -60,12 +71,16 @@ context:
   answer_event:
   cli_result: {}
   # The whole wait for this message's answer (progress events do not extend it): the
-  # caller's `answer_timeout_sec`, clamped to [min, max]. The max stays under the 300 s
-  # that nginx (proxy_read_timeout) and the CLI's MCP client allow one request.
+  # caller's `answer_timeout_sec`, clamped to [min, max]. A BLOCKING caller (execute:
+  # the CLI, `dev-stage.sh chat`, eval) must stay under the 300 s that nginx
+  # (proxy_read_timeout) and the CLI's MCP client allow one request; an ASYNC caller
+  # (POST /api/workflow/start + the event stream: the UI) has no such limit and passes
+  # the agent's turn budget plus a margin, up to the max.
   default_answer_timeout_sec: 120
   min_answer_timeout_sec: 30
-  max_answer_timeout_sec: 280
-  max_progress_events: 40
+  max_answer_timeout_sec: 7200
+  # A long turn sends many progress events (each loop step, each reminder).
+  max_progress_events: 1000
   wait_until:
   got_event:
   progress:
@@ -84,9 +99,8 @@ input:
   eval_run: false
   # Yolo mode (F81): true | false sets the session's switch, absent keeps it.
   yolo:
-  # How long to wait for the answer (default 120 s, 30..280). A client that raised the
-  # agent's limits.turn_budget_sec passes about that plus 10 s, and waits a little longer
-  # itself (the UI does).
+  # How long to wait for the answer (default 120 s, 30..7200). A blocking caller stays
+  # under 300 s; an async caller passes the agent's limits.turn_budget_sec plus a margin.
   answer_timeout_sec:
 
 output: '{{ cli_result }}'
@@ -167,14 +181,23 @@ main:
               output:
                 set:
                   - got_event: "{{ _ }}"
+            # Not the answer yet: a progress event, or `turn_running` -- this message
+            # arrived while an earlier turn runs and will be answered after it (or
+            # once the user stops that turn). Both go to the stream; the wait goes on.
             - task_name: log-progress
-              skip_if: "{{ not (isinstance(got_event, dict) and (got_event.get('data') or {}).get('kind') == 'progress') }}"
+              skip_if: >-
+                {{ not (isinstance(got_event, dict)
+                        and ((got_event.get('data') or {}).get('kind') == 'progress'
+                             or (got_event.get('data') or {}).get('status') == 'turn_running')) }}
               set:
-                - progress#: "{{ got_event['data'].get('progress') }}"
+                - _gd: "{{ got_event['data'] }}"
+                - progress#: >-
+                    {{ _gd.get('progress') if _gd.get('kind') == 'progress' else
+                       {'stage': 'turn_running', 'answer': _gd.get('answer'), 'pending_action': _gd.get('pending_action')} }}
             - task_name: read-event
               set:
                 - _d: "{{ (got_event.get('data') or {}) if isinstance(got_event, dict) else {} }}"
-                - answer_event: "{{ got_event if _d and _d.get('kind') != 'progress' else answer_event }}"
+                - answer_event: "{{ got_event if _d and _d.get('kind') != 'progress' and _d.get('status') != 'turn_running' else answer_event }}"
                 - got_event:
             - task_name: stop-waiting
               raise:
@@ -215,3 +238,9 @@ main:
             question_count: "{{ _a.get('turn') }}"
             # Only on the timeout path: which entity to look at.
             session_workflow_id: "{{ session_workflow_id if _timed_out else None }}"
+
+    # The result on this run's event stream too: an async caller (the UI) takes the
+    # answer from here instead of holding an HTTP request open for the turn.
+    - task_name: log-result
+      set:
+        - turn_result#: "{{ cli_result }}"

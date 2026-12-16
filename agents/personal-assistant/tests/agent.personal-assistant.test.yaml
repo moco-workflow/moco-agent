@@ -12,7 +12,7 @@ test_cases:
     expect:
       assert:
         - "{{ definition['agent_id'] == 'personal-assistant' and definition['profiles'] == ['chat', 'rag', 'react', 'memory', 'builder'] and definition['deployment']['claude_agent_worker'] == True }}"
-        - "{{ definition['toolsets'] == ['harness-builtin', 'moco-platform', 'moco-solve', 'moco-evolve'] and definition['profile_overrides']['react']['loop']['tools']['max_selected'] == 10 }}"
+        - "{{ definition['toolsets'] == ['harness-builtin', 'moco-platform', 'moco-solve', 'moco-evolve', 'moco-diagnose'] and definition['profile_overrides']['react']['loop']['tools']['max_selected'] == 10 }}"
         - "{{ definition['router']['default_profile'] == 'react' and definition['router']['default_profile'] in definition['profiles'] }}"
         - "{{ all(v in definition['profiles'] for v in definition['router']['slash'].values()) }}"
         - "{{ definition['tools']['platform']['activity_access'] == 'extended' and definition['hitl']['allow_yolo'] == True }}"

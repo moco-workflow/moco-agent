@@ -26,7 +26,7 @@ deferred hook events (S11).
 | wfspec | Modes | Notes |
 | --- | --- | --- |
 | `agent-registry.yaml` | `load {agent_id}`, `list`, `validate {definition}` | Out of `load`: `{definition, profiles: {name: profile}, profile_refs, resolved_refs, versions: {agent, harness}}`. `list`: `{agents: [{agent_id, package, display_name, version}]}`. |
-| `package-catalog.yaml` | `{package_name}` → `{package, version, wfspecs}` | The existence check: the targeted version of a package and the wfspec names in it (each file's `workflow_name`, recorded at publish from its header, not its filename). Reads `get_targeted_wfspec_version` with `exclude_files` and `package.list_files`, so no file content is fetched. Run as a **`sync` child** so the file list stays out of the caller's history. |
+| `package-catalog.yaml` | `{package_name}` → `{package, version, wfspecs}`; `{package_names}` → `{catalogs: {package: …}}` | The existence check: the targeted version of a package and the wfspec names in it (each file's `workflow_name`, recorded at publish from its header, not its filename). Reads `get_targeted_wfspec_version` with `exclude_files` and `package.list_files`, so no file content is fetched. Run as a **`sync` child** so the file list stays out of the caller's history. Batched (foundation 0.24.0): `load` catalogs its three packages in ONE child (the packages in parallel), and the external packages in one more, instead of one sequential child per package. |
 | `profile.chat.yaml`, `profile.rag.yaml`, `profile.react.yaml`, `profile.memory.yaml` | — (data) | §5.3 / §6.8.2 shape, no `strategy` field. `rag` ported from `rag-qa-agent.yaml` behaviour. |
 | `hook-runner.yaml` | `run {event, payload, hooks, agent_id, session_id}` | Out: `{action: continue\|block, payload, reason?, outcomes: [...]}`. |
 
@@ -37,7 +37,7 @@ Owns no storage (definitions are deployed wfspecs).
 
 ## 3. Dependencies
 
-- Calls: `package-catalog` ×2 (agent and harness package; `get_targeted_wfspec_version`
+- Calls: `package-catalog` once, batched (agent, harness and library package; `get_targeted_wfspec_version`
   with `exclude_files` + `package.list_files`), `prompt-render list` and `resolve_names` (plan-01, pure over the two
   catalogs); later `tool-registry list_toolsets` (plan-10) and `source-registry list` (plan-06).
   `list` uses `builtin.deploy.wfspec.list` (whose rows are packages, field `name`).

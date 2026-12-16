@@ -11,11 +11,13 @@
 #                                        #   moco-assistant | ops-assistant | personal-assistant
 #   scripts/dev-stage.sh demo-tools      # demo workflow tools (header.metadata.tool)
 #   scripts/dev-stage.sh moco-evolve     # the moco-evolve toolkit (validate/test/publish/release tools)
+#   scripts/dev-stage.sh moco-diagnose   # the moco-diagnose toolkit (read the caller's Langfuse traces)
 #   scripts/dev-stage.sh chat "hello"    # one turn on a throwaway session
 #   scripts/dev-stage.sh chat "hello" my-session-1
 #   scripts/dev-stage.sh seed ops-assistant   # install an agent's tool manifests
 #   scripts/dev-stage.sh evolve-provider personal-assistant   # import the moco-evolve tools into
 #                                        #   that agent's moco-evolve toolset (admin; plan-19 step 6)
+#   scripts/dev-stage.sh diagnose-provider personal-assistant # the same for moco-diagnose
 #   MOCO_AGENT=ops-assistant scripts/dev-stage.sh chat "list pods"
 #
 # Env: MOCO_STAGE (default dev), MOCO_USER_ID (default: $USER), MOCO_ANSWER_TIMEOUT (chat:
@@ -47,6 +49,7 @@ declare -A DIRS=(
   [personal-assistant]="$ROOT/agents/personal-assistant"
   [demo-tools]="$ROOT/eval/demo-tools"
   [moco-evolve]="$ROOT/toolkits/moco-evolve"
+  [moco-diagnose]="$ROOT/toolkits/moco-diagnose"
 )
 
 pkg_id() {  # <dir> -> name:version from moco.json
@@ -97,6 +100,22 @@ seed() {  # agent-<id>/tools.<id> and agent-<id>/memory.<id> (harness seed-tools
   moco run agent-harness-memory/seed-memory --tier "$STAGE" -i "{\"agent_id\": \"$1\"}"
 }
 
+toolkit_provider() {  # <agent_id> <package> <wfspec...> -> a workflow provider named <package>,
+  # at agent scope, importing those tool workflows into toolset <package>
+  local agent="$1" pkg="$2" input out; shift 2
+  input="$(python3 -c '
+import json,sys
+agent,pkg=sys.argv[1:3]; tools=sys.argv[3:]
+print(json.dumps({"op":"register_provider","agent_id":agent,"name":pkg,"scope":"agent","kind":"workflow",
+  "import_spec":{"include":[pkg+"/"+t for t in tools],"defaults":{"toolsets":[pkg]}}}))' "$agent" "$pkg" "$@")"
+  # agent-admin resolves the agent's access lists; an existing provider is updated instead.
+  out="$(moco run agent-harness/agent-admin --tier "$STAGE" -i "$input" 2>&1)" || true
+  if grep -q "already" <<<"$out"; then
+    out="$(moco run agent-harness/agent-admin --tier "$STAGE" -i "${input/register_provider/update_provider}" 2>&1)" || true
+  fi
+  echo "$out" | sed -n '/^Result:/,$p'
+}
+
 case "${1:-all}" in
   all)
     # The harness first: the agent package references it, not the reverse.
@@ -109,7 +128,7 @@ case "${1:-all}" in
     shift
     publish_harness "$@"
     ;;
-  skeleton|measure|moco-assistant|personal-assistant|demo-tools|moco-evolve)
+  skeleton|measure|moco-assistant|personal-assistant|demo-tools|moco-evolve|moco-diagnose)
     publish_and_deploy "${DIRS[$1]}"
     ;;
   ops-assistant)
@@ -123,19 +142,14 @@ case "${1:-all}" in
     # A workflow provider over the deployed moco-evolve package, at agent scope. Each tool's
     # permission follows its declared side effects (none/read auto, write/external approve);
     # tool-registry's workflow_min_side_effects keeps deploy and draft runs at write/external.
-    agent="${2:?usage: dev-stage.sh evolve-provider <agent_id>}"
-    tools=(evolve.validate evolve.compose evolve.run_draft evolve.run_tests evolve.read_package evolve.publish evolve.release evolve.request)
-    input="$(python3 -c '
-import json,sys
-agent=sys.argv[1]; tools=sys.argv[2:]
-print(json.dumps({"op":"register_provider","agent_id":agent,"name":"moco-evolve","scope":"agent","kind":"workflow",
-  "import_spec":{"include":["moco-evolve/"+t for t in tools],"defaults":{"toolsets":["moco-evolve"]}}}))' "$agent" "${tools[@]}")"
-    # agent-admin resolves the agent's access lists; an existing provider is updated instead.
-    out="$(moco run agent-harness/agent-admin --tier "$STAGE" -i "$input" 2>&1)" || true
-    if grep -q "already" <<<"$out"; then
-      out="$(moco run agent-harness/agent-admin --tier "$STAGE" -i "${input/register_provider/update_provider}" 2>&1)" || true
-    fi
-    echo "$out" | sed -n '/^Result:/,$p'
+    toolkit_provider "${2:?usage: dev-stage.sh evolve-provider <agent_id>}" moco-evolve \
+      evolve.validate evolve.compose evolve.run_draft evolve.run_tests evolve.read_package evolve.publish evolve.release evolve.request
+    ;;
+  diagnose-provider)
+    # The same over moco-diagnose: two read-only tools over the caller's own Langfuse traces
+    # (the workers need LANGFUSE_* and MOCO_OTEL_ENABLE_LANGFUSE=true).
+    toolkit_provider "${2:?usage: dev-stage.sh diagnose-provider <agent_id>}" moco-diagnose \
+      diagnose.list_runs diagnose.get_run
     ;;
   chat)
     msg="${2:?usage: dev-stage.sh chat <message> [session_id]}"
@@ -145,7 +159,8 @@ if len(sys.argv) > 2 and sys.argv[2]: d["session_id"]=sys.argv[2]
 if len(sys.argv) > 3 and sys.argv[3]: d["agent_id"]=sys.argv[3]
 if len(sys.argv) > 4 and sys.argv[4]: d["answer_timeout_sec"]=int(sys.argv[4])
 print(json.dumps(d))' "$msg" "${3:-}" "${MOCO_AGENT:-}" "${MOCO_ANSWER_TIMEOUT:-}")"
-    moco run agent-harness/agent-cli --tier "$STAGE" --debug -i "$input"
+    # --trace: export the turn to Langfuse like a UI chat, so moco-diagnose can read it back.
+    moco run agent-harness/agent-cli --tier "$STAGE" --debug --trace -i "$input"
     ;;
   *)
     echo "unknown command: $1 (all | harness | skeleton | measure | moco-assistant | ops-assistant | personal-assistant | demo-tools | moco-evolve | seed | evolve-provider | chat)" >&2

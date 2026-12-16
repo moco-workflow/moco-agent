@@ -20,7 +20,7 @@ export function Tabs<T extends string>({
   onChange: (id: T) => void;
 }) {
   return (
-    <div role="tablist" className="mb-6 flex gap-1 border-b border-gray-800">
+    <div role="tablist" className="mb-6 flex gap-1 overflow-x-auto shadow-[inset_0_-1px_0_theme(colors.gray.800)]">
       {tabs.map(({ id, label, Icon, badge }) => {
         const selected = id === value;
         return (
@@ -31,7 +31,7 @@ export function Tabs<T extends string>({
             aria-selected={selected}
             onClick={() => onChange(id)}
             className={cn(
-              '-mb-px flex items-center gap-2 border-b-2 px-3 py-2.5 text-sm transition-colors',
+              'flex shrink-0 items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2.5 text-sm transition-colors',
               selected
                 ? 'border-blue-500 font-medium text-white'
                 : 'border-transparent text-gray-400 hover:border-gray-700 hover:text-gray-200'

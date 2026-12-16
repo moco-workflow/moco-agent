@@ -39,11 +39,19 @@ test_groups:
           assert:
             - "{{ wait_sec == 250 }}"
 
-      - id: the-answer-wait-is-capped-under-the-proxy-timeout
-        input: {agent_id: skeleton, message: "hi", question: null, session_id: s-1, message_id: m-1, answer_timeout_sec: 900}
+      # An async caller (the UI: /start + the event stream) waits as long as the turn
+      # budget; no HTTP request is held open, so only agent-cli's own cap applies.
+      - id: an-async-caller-may-wait-past-the-proxy-timeout
+        input: {agent_id: skeleton, message: "hi", question: null, session_id: s-1, message_id: m-1, answer_timeout_sec: 1860}
         expect:
           assert:
-            - "{{ wait_sec == 280 }}"
+            - "{{ wait_sec == 1860 }}"
+
+      - id: the-answer-wait-is-capped
+        input: {agent_id: skeleton, message: "hi", question: null, session_id: s-1, message_id: m-1, answer_timeout_sec: 90000}
+        expect:
+          assert:
+            - "{{ wait_sec == 7200 }}"
 
       - id: the-answer-wait-defaults-to-120
         input: {agent_id: skeleton, message: "hi", question: null, session_id: s-1, message_id: m-1, answer_timeout_sec: "soon"}

@@ -130,8 +130,13 @@ model in a new session, agent-tier save refused, non-catalog model refused, rese
   bound to a variable, because a function value in the workflow context would not survive
   serialisation.
 
-- **Cost of `resolve`**: it runs `agent-registry load`, which makes two `sync` `package-catalog`
-  calls (~0.2 s each). Fine at session `init`; too much for the per-turn check plan-14 wants. That
+- **Cost of `resolve`**: it runs `agent-registry load`, which makes one batched `sync`
+  `package-catalog` call (~0.2 s; three sequential ones before foundation 0.24.0). `resolve`
+  with `light: true` (foundation 0.24.0) runs `agent-registry definition` instead: no catalog,
+  no profiles, no prompt resolution; `profiles`/`resolved_refs` are `{}` and `config_version`
+  is null. The admin areas that need only the config (tools, knowledge, sessions, evolution)
+  and seed-tools / seed-memory use it; the session, `admin.config`, `admin.memory`, save and
+  validate keep the full load. Fine at session `init`; too much for the per-turn check plan-14 wants. That
   check should read only the two tier rows' `version`s (and rely on upgrade-on-idle for package
   changes) and call `resolve` only when they moved.
 - ~~No CAS (P15)~~ **Resolved (foundation 0.21.0):** save/reset re-read the tier row and write it

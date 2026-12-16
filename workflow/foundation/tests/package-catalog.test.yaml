@@ -1,0 +1,41 @@
+test_type: integration-test
+
+# package-catalog: the single `package_name` form and the batched `package_names`
+# form (agent-registry load, tool-registry). The two deploy reads are mocked by task
+# name; their mocks read the function's `package_name`, so each package of a batch
+# gets its own answer.
+
+wfspec:
+  name: package-catalog
+
+test_cases:
+
+  - id: single-package-returns-version-and-wfspec-names
+    input: {package_name: agent-moco}
+    mocks:
+      - {step_name: get-targeted-version, _: {version_major: 1, version_minor: 2, version_patch: 0}}
+      - step_name: list-package-files
+        _: [{workflow_name: agent.moco}, {workflow_name: agent-moco}, {path: README.md}, {workflow_name: agent.moco}]
+    expect:
+      output:
+        - package: agent-moco
+        - version: "1.2.0"
+        - wfspecs: [agent-moco, agent.moco]
+        - catalogs: {}
+
+  - id: batch-catalogs-each-package-once
+    input: {package_names: [agent-moco, agent-harness, agent-nope, agent-moco]}
+    mocks:
+      - step_name: get-targeted-version
+        _: "{{ None if package_name == 'agent-nope' else {'version_major': 0, 'version_minor': len(package_name), 'version_patch': 1} }}"
+      - step_name: list-package-files
+        _: "{{ [{'workflow_name': package_name}, {'workflow_name': 'x.' + package_name}] }}"
+    expect:
+      output:
+        - version: null
+        - wfspecs: []
+      assert:
+        - "{{ sorted(catalogs) == ['agent-harness', 'agent-moco', 'agent-nope'] }}"
+        - "{{ catalogs['agent-moco'] == {'package': 'agent-moco', 'version': '0.10.1', 'wfspecs': ['agent-moco', 'x.agent-moco']} }}"
+        - "{{ catalogs['agent-harness']['version'] == '0.13.1' }}"
+        - "{{ catalogs['agent-nope'] == {'package': 'agent-nope', 'version': None, 'wfspecs': []} }}"

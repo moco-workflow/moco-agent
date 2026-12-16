@@ -7,7 +7,8 @@
 #   ──────────────── ─────────────────────────────────────────── ────────────────
 #   chat             role, models, messages, tools?,             {content, parsed,
 #                    tool_choice?, response_format?, schema?,     tool_calls,
-#                    max_tokens?, timeout_sec?                    finish_reason, model,
+#                    max_tokens?, timeout_sec?                    reasoning_content,
+#                                                                 finish_reason, model,
 #   render_and_chat  role, models, prompt, variables,             usage, elapsed_ms,
 #                    resolved_refs, tools?, max_tokens?, ...      repaired, fallback_used,
 #                                                                 prompt_version}
@@ -48,6 +49,11 @@
 # `usage.estimated` is false. Otherwise (an endpoint that reports none) they are
 # ESTIMATED as chars / 4 and flagged `usage.estimated: true`. A request that failed
 # (timeout, provider error) reports nothing either way.
+#
+# REASONING_CONTENT: a thinking-mode model's reasoning (DeepSeek, Kimi), else None.
+# A caller that sends the reply back with its tool results must include it in the
+# assistant message: DeepSeek rejects the follow-up otherwise ("The
+# 'reasoning_content' in the thinking mode must be passed back to the API").
 #
 # TOOL_CHOICE is passed to the model and fallback requests, never to the repair
 # request (that one must answer JSON, not call a tool).
@@ -117,6 +123,7 @@ functions:
       message: "{{ message }}"
       content: "{{ content }}"
       tool_calls: "{{ tool_calls }}"
+      reasoning_content: "{{ reasoning_content }}"
       finish_reason: "{{ finish_reason }}"
       usage: "{{ usage }}"
     main:
@@ -142,6 +149,8 @@ functions:
         - message: "{{ (str(call_result.get('error_message', '')) if isinstance(call_result, dict) else 'no result') if failed else '' }}"
         - content: "{{ (call_result.get('content') or '') if not failed else '' }}"
         - tool_calls: "{{ (call_result.get('tool_calls') or []) if not failed else [] }}"
+        # Thinking-mode endpoints (DeepSeek, Kimi): None when the model sent none.
+        - reasoning_content: "{{ (call_result.get('reasoning_content') or None) if not failed else None }}"
         - finish_reason: "{{ call_result.get('finish_reason') if not failed else None }}"
         # None when the endpoint reports no usage: shape-result then estimates.
         - usage: "{{ call_result.get('usage') if not failed and isinstance(call_result.get('usage'), dict) else None }}"
@@ -481,6 +490,7 @@ main:
                {'content': outcome['content'],
                 'parsed': parse['parsed'] if schema else None,
                 'tool_calls': outcome['tool_calls'],
+                'reasoning_content': outcome['reasoning_content'],
                 'finish_reason': outcome['finish_reason'],
                 'model': used_model,
                 'usage': usage,

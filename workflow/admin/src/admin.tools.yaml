@@ -90,7 +90,7 @@ main:
       workflow:
         ref: agent-harness-foundation/agent-config
         mode: inline
-        input: {mode: resolve, agent_id: "{{ agent_id }}"}
+        input: {mode: resolve, agent_id: "{{ agent_id }}", light: true}
       output:
         set:
           - cfg: "{{ (((_ or {}).get('data') or {}).get('config')) or {} }}"

@@ -72,6 +72,8 @@ functions:
               model: "{{ model }}"
               base_url: "{{ base_url }}"
               apikey_secret_key: "{{ apikey_secret_key }}"
+              # moco-systemone reads plain JSON only; the SDK zstd-compresses bodies >= 1 KB by default.
+              compression: false
             options:
               retry_policy:
                 timeout_sec: 120

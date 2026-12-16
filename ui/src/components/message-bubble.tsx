@@ -1,4 +1,4 @@
-import { Check, CheckCheck, RotateCcw, Wrench, X } from 'lucide-react';
+import { Check, CheckCheck, Hourglass, RotateCcw, Square, Wrench, X } from 'lucide-react';
 import type { FeedbackDetail } from '@/lib/agent-api';
 import { cn, formatMessageTime } from '@/lib/utils';
 import { MarkdownContent } from './markdown-content';
@@ -105,6 +105,28 @@ function ApprovalBar({
   }
   const button =
     'inline-flex items-center gap-1 rounded-md px-2.5 py-1 text-xs font-medium transition-colors';
+  // A message sent while an earlier turn runs: stop that turn and answer this one now,
+  // or let it finish (this one is answered after it either way).
+  if (kind === 'turn_running') {
+    return (
+      <div className="mt-3 flex flex-wrap items-center gap-2" role="group" aria-label="Stop the earlier turn or let it finish">
+        <button
+          type="button"
+          onClick={() => void onRespond('stop_turn')}
+          className={cn(button, 'bg-blue-600 text-white hover:bg-blue-500')}
+        >
+          <Square className="h-3.5 w-3.5" /> Stop it, answer this
+        </button>
+        <button
+          type="button"
+          onClick={() => void onRespond('keep_turn')}
+          className={cn(button, 'text-gray-300 hover:bg-gray-700')}
+        >
+          <Hourglass className="h-3.5 w-3.5" /> Let it finish
+        </button>
+      </div>
+    );
+  }
   return (
     <div className="mt-3 flex flex-wrap items-center gap-2" role="group" aria-label="Approve or reject">
       <button

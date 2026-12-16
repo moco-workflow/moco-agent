@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { SetupCard } from '@/components/setup/setup-card';
+import { AgentPicker } from '@/components/agent-picker';
 import { useSearchParams } from 'react-router-dom';
-import { Braces, Check, Copy, Info, Settings as SettingsIcon, ShieldCheck, User } from 'lucide-react';
-import { PageShell } from '@/components/ui/page-shell';
+import { Braces, Check, Copy, Info, ShieldCheck, User } from 'lucide-react';
+import { SettingsLayout } from '@/components/ui/settings-layout';
 import { Field, OwnershipBadge, inputClass } from '@/components/ui/field';
 import {
   ErrorNote,
@@ -40,11 +41,12 @@ export function SettingsPage() {
 
   if (!data) {
     return (
-      <PageShell current="settings" title="Settings" Icon={SettingsIcon}>
+      <SettingsLayout section="general" title="General" subtitle="The agent you talk to, and its models, persona and profiles.">
+        <AgentPicker />
         <p className={configError ? 'text-sm text-red-400' : 'text-sm text-gray-500'}>
           {configError ?? (isConfigLoading ? 'Loading…' : 'No configuration loaded.')}
         </p>
-      </PageShell>
+      </SettingsLayout>
     );
   }
 
@@ -68,7 +70,8 @@ export function SettingsPage() {
   ];
 
   return (
-    <PageShell current="settings" title="Settings" Icon={SettingsIcon}>
+    <SettingsLayout section="general" title="General" subtitle="The agent you talk to, and its models, persona and profiles.">
+      <AgentPicker />
       <Tabs
         tabs={tabs}
         value={tab}
@@ -111,7 +114,7 @@ export function SettingsPage() {
       )}
 
       {tab === 'effective' && <EffectiveConfig data={data} />}
-    </PageShell>
+    </SettingsLayout>
   );
 }
 

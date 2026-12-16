@@ -1,0 +1,12 @@
+{
+    "wfspec_package_name": "moco-diagnose",
+    "wfspec_package_version": "0.1.0",
+    "wfspec_description": "The moco-diagnose toolkit: read-only workflow tools that let an agent read the caller's own Langfuse traces (langfuse.list_traces / langfuse.get_trace), so it can find out why a run failed and repair it with moco-evolve. Imported by a workflow tool provider into toolset moco-diagnose.",
+    "share_to_all": true,
+    "sources": [
+        "src/**/*.yaml"
+    ],
+    "tests": [
+        "tests/**/*.test.yaml"
+    ]
+}

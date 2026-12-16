@@ -45,6 +45,7 @@ Tools are grouped into **toolsets** (§6.9.6). Agents reference toolsets, never 
 | Activity providers | moco activities an admin imports (`http.request`, `sql.query`, ...: only those on the registry allowlist), named `<type>` with `.` as `_` (`sql_query`) | any agent whose toolsets include them (suggested toolset `moco-activities`) |
 | Workflow providers | deployed workflows that declare `header.metadata.tool`, named by their declared tool name | any agent whose toolsets include them (suggested toolset `moco-workflows`) |
 | `moco-platform` | `moco_search`, `moco_describe` (auto); `moco_run_activity`, `moco_run_workflow` (permission per target: auto for none/read, approval otherwise) | any agent whose admin enables it. It reaches moco activities by the agent's tier (Tools → Platform access: `standard` = the allowlist, `extended` = all but deploy/secret/state/schedule/shell/coding agents, `full` = everything with platform deploy authorization) and every workflow **shared to all** on the stage, with no import step (design §6.9.13) |
+| `moco-diagnose` | `diagnose_list_runs`, `diagnose_get_run` (read, auto) | personal-assistant. A workflow provider over the `moco-diagnose` toolkit (`toolkits/moco-diagnose`); see [Self-diagnosis](#self-diagnosis-the-moco-diagnose-toolkit) |
 
 The built-in tools live in `workflow/tools/src/tool-catalog.yaml` and are not stored as rows.
 The ops-assistant tools come from `agents/ops-assistant/src/tools.ops-assistant.yaml`, which
@@ -167,9 +168,40 @@ Other controls:
   build, test, publish, release and register workflows, running as the caller under the
   platform's deploy privileges. Enabling it delegates the admin's deploy right; its write tools
   start on approve, and an admin may set them to auto.
+- **Self-diagnosis:** the `moco-diagnose` toolset gives an agent the failure signal for that
+  repair loop: it reads the caller's own runs back from Langfuse (below).
 - **Monitoring:** `tool-stats-rollup` (§6.9.11) rolls up calls, errors, latency and approvals,
   shown on UI **Activity → Usage**. There is no automatic circuit breaker: an admin disables a
   tool that keeps failing.
+
+## Self-diagnosis: the moco-diagnose toolkit
+
+`toolkits/moco-diagnose` is a package of two read-only workflow tools over the platform's
+`langfuse.list_traces` / `langfuse.get_trace` activities. An agent can find a run that failed
+and see what actually happened in it, then repair it with `moco-evolve`:
+
+| Tool | What it does |
+| --- | --- |
+| `diagnose_list_runs` | The caller's recent runs (workflow, agent and tool runs), newest first, within `hours` (default 24, at most 168). `wfspec_name` narrows to one workflow (moco's `wfspec_name:<name>` trace tag). `failed_only` reads each run back and keeps those with errors, each with its root-cause error (an ERROR span with no ERROR child) |
+| `diagnose_get_run` | One run by `trace_id`: latency, cost, scores and its spans with level, error message and input/output, bounded in size. By default only the failing spans and their call path |
+
+- **Only the caller's own runs.** `diagnose_list_runs` forces the Langfuse `user_id` filter to
+  `__user_info__.user_id`, and `diagnose_get_run` answers `found: false` for anyone else's
+  trace, exactly as for a missing one. A trace's user is the user who started the run.
+- **Only traced runs.** A run reaches Langfuse only when it was started with tracing on
+  (`enable_otel_trace`). Agent chats are traced, and every child workflow of a turn, a tool's
+  workflow included, lands in the turn's trace, so `wfspec_name` finds the turn that ran it. A
+  plain `moco run` is not traced unless given `--trace`.
+- **Ingestion lag.** OTel export is batched, so a run that just finished, including the
+  current turn, may take a few seconds to appear. Both tools then return a `hint` to retry.
+- **Setup.** The workers need `MOCO_OTEL_ENABLE_LANGFUSE=true` and `LANGFUSE_PUBLIC_KEY` /
+  `LANGFUSE_SECRET_KEY` / `LANGFUSE_BASE_URL`. No credential is a tool input. Publish the package
+  (`scripts/dev-stage.sh moco-diagnose`) and import it into an agent's `moco-diagnose`
+  toolset (`scripts/dev-stage.sh diagnose-provider <agent_id>`, or UI Tools → Providers).
+- personal-assistant lists the toolset, and its persona says how to use it: find the run, name
+  the root cause, then fix the input, repair a workflow it built (`evolve_read_package` →
+  validate → `evolve_run_draft` → `evolve_publish`, approval as usual), or file `evolve_request`
+  for a platform gap. It never repeats a write just to see whether it works again.
 
 ## Where the code is
 

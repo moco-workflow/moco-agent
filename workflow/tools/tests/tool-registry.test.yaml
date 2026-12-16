@@ -211,8 +211,8 @@ test_cases:
             execution: {timeout_sec: 30, mode: sync, retry: {max_attempts: 1}},
             result: {max_chars: 8000}, credential: {mode: none}, toolsets: []}
       - {step_name: authorize-write, _: *allow}
-      - {step_name: catalog-agent, _: {package: agent-ops-assistant, version: "0.1.0", wfspecs: [agent.ops-assistant]}}
-      - {step_name: catalog-harness, _: {package: agent-harness-tools, version: "0.4.0", wfspecs: [access]}}
+      - step_name: catalog-packages
+        _: {catalogs: {agent-ops-assistant: {package: agent-ops-assistant, version: "0.1.0", wfspecs: [agent.ops-assistant]}, agent-harness-tools: {package: agent-harness-tools, version: "0.4.0", wfspecs: [access]}}}
       - {step_name: write-row, _: "{{ 1 / 0 }}"}
     expect:
       assert:
@@ -229,8 +229,8 @@ test_cases:
             execution: {timeout_sec: 30, mode: sync, retry: {max_attempts: 1}},
             result: {max_chars: 8000}, credential: {mode: none}, toolsets: []}
       - {step_name: authorize-write, _: *allow}
-      - {step_name: catalog-agent, _: {package: agent-ops-assistant, version: "0.1.0", wfspecs: [agent.ops-assistant, tool.jira-search]}}
-      - {step_name: catalog-harness, _: {package: agent-harness-tools, version: "0.4.0", wfspecs: [access]}}
+      - step_name: catalog-packages
+        _: {catalogs: {agent-ops-assistant: {package: agent-ops-assistant, version: "0.1.0", wfspecs: [agent.ops-assistant, tool.jira-search]}, agent-harness-tools: {package: agent-harness-tools, version: "0.4.0", wfspecs: [access]}}}
       - {step_name: write-row, _: null}
     expect:
       assert:
@@ -248,8 +248,8 @@ test_cases:
             execution: {timeout_sec: 60, mode: sync, retry: {max_attempts: 1}},
             result: {max_chars: 8000}, credential: {mode: none}, toolsets: [], origin: "provider:wf"}
       - {step_name: authorize-write, _: *allow}
-      - {step_name: catalog-harness, _: {package: agent-harness-tools, version: "0.11.0", wfspecs: [tool.run-workflow]}}
-      - {step_name: catalog-target, _: {package: demo-tools, version: null, wfspecs: []}}
+      - step_name: catalog-packages
+        _: {catalogs: {agent-harness-tools: {package: agent-harness-tools, version: "0.11.0", wfspecs: [tool.run-workflow]}, demo-tools: {package: demo-tools, version: null, wfspecs: []}}}
       - {step_name: write-row, _: "{{ 1 / 0 }}"}
     expect:
       assert:
@@ -266,8 +266,8 @@ test_cases:
             execution: {timeout_sec: 60, mode: sync, retry: {max_attempts: 1}},
             result: {max_chars: 8000}, credential: {mode: none}, toolsets: [], origin: "provider:wf"}
       - {step_name: authorize-write, _: *allow}
-      - {step_name: catalog-harness, _: {package: agent-harness-tools, version: "0.11.0", wfspecs: [tool.run-workflow]}}
-      - {step_name: catalog-target, _: {package: demo-tools, version: "1.0.0", wfspecs: [demo-echo, demo-tools]}}
+      - step_name: catalog-packages
+        _: {catalogs: {agent-harness-tools: {package: agent-harness-tools, version: "0.11.0", wfspecs: [tool.run-workflow]}, demo-tools: {package: demo-tools, version: "1.0.0", wfspecs: [demo-echo, demo-tools]}}}
       - {step_name: write-row, _: null}
     expect:
       assert:
@@ -597,8 +597,8 @@ test_cases:
             execution: {timeout_sec: 60, mode: sync, retry: {max_attempts: 1}},
             result: {max_chars: 8000}, credential: {mode: none}, toolsets: [], origin: "provider:evolve"}
       - {step_name: authorize-write, _: *allow}
-      - {step_name: catalog-harness, _: {package: agent-harness-tools, version: "0.11.0", wfspecs: [tool.run-workflow]}}
-      - {step_name: catalog-target, _: {package: moco-evolve, version: "0.2.0", wfspecs: [evolve.run_draft, moco-evolve]}}
+      - step_name: catalog-packages
+        _: {catalogs: {agent-harness-tools: {package: agent-harness-tools, version: "0.11.0", wfspecs: [tool.run-workflow]}, moco-evolve: {package: moco-evolve, version: "0.2.0", wfspecs: [evolve.run_draft, moco-evolve]}}}
       - {step_name: write-row, _: "{{ 1 / 0 }}"}
     expect:
       assert:

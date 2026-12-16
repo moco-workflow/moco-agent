@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { AlertTriangle, Brain, ChevronDown, Info, Pencil, Pin, Sparkles, Trash2, User } from 'lucide-react';
-import { PageShell } from '@/components/ui/page-shell';
+import { AlertTriangle, ChevronDown, Info, Pencil, Pin, Sparkles, Trash2, User } from 'lucide-react';
+import { SettingsLayout } from '@/components/ui/settings-layout';
 import { Tabs, type TabItem } from '@/components/ui/tabs';
 import { ProposalsPanel } from '@/components/memory/proposals-panel';
 import { useMemory } from '@/hooks/use-memory';
@@ -50,10 +50,9 @@ export function MemoryPage() {
   const conflicted = items.filter((i) => i.status === 'conflicted').length;
 
   return (
-    <PageShell
-      current="memory"
+    <SettingsLayout
+      section="memory"
       title="Memory"
-      Icon={Brain}
       subtitle={
         tab === 'mine'
           ? `What ${displayName} remembers about you across conversations. Only you see it; edit or forget anything.`
@@ -132,7 +131,7 @@ export function MemoryPage() {
         })}
       </>
       )}
-    </PageShell>
+    </SettingsLayout>
   );
 }
 

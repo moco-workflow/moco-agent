@@ -20,7 +20,7 @@ Deployed at `/apps/moco-agent` behind moco-nginx: it is in the root Makefile's
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `VITE_HARNESS_PACKAGE` | `agent-harness` | Package the entry points run from (`<pkg>/agent-cli`, `<pkg>/agent-admin`) |
-| `VITE_DEFAULT_AGENT_ID` | `moco-assistant` | Agent selected on a first visit; the header picker switches |
+| `VITE_DEFAULT_AGENT_ID` | `personal-assistant` | Agent selected on a first visit; Settings → General switches |
 | `VITE_API_BASE_URL`, `VITE_APP_BASE`, `VITE_AUTH_*`, `VITE_GUEST_APIKEY`, `VITE_EXECUTE_MODE`, `VITE_ENABLE_OTEL_TRACE` | | As in `moco-agent-ui` (auth and transport are unchanged) |
 
 ## How it talks to the harness
@@ -37,6 +37,15 @@ Everything goes through `src/lib/agent-api.ts`, over `/api/workflow/execute`:
 `src/lib/agent-context.tsx` holds the selected agent, its `get_config` result and the caller's
 `role` (admin / user / guest). Guests share one identity, so the UI makes them read-only; the
 harness enforces the same rules regardless.
+
+The layout follows moco-ui: a left sidebar with the brand, **New chat**, and two collapsible
+groups (closed by default, open state kept per tab): **History** (the agent's conversations, on
+every page) and **Settings** (its sections); a top bar with the page title, the
+Moco app links and the account menu. The sidebar is resizable (drag its edge; double-click resets) and collapses to icons on desktop (toggle at the top right), and below `lg`
+it becomes a drawer opened from the menu button, which then also carries the app links. The agent
+is picked on Settings → General. Knowledge, Memory, Tools and Activity are sections of Settings
+at `/settings/<section>` (`general` is the old Settings page); the old top-level paths redirect
+there with their `?tab=` kept.
 
 | Page | Ops |
 | --- | --- |

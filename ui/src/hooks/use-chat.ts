@@ -1,9 +1,18 @@
-import { useCallback, useEffect, useState } from 'react';
-import { getSession, HarnessCallError, answerTimeoutSec, sendTurn, submitFeedback, type FeedbackDetail } from '@/lib/agent-api';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  asCliResult,
+  getSession,
+  HarnessCallError,
+  answerTimeoutSec,
+  sendTurn,
+  submitFeedback,
+  waitForTurnResult,
+  type FeedbackDetail,
+} from '@/lib/agent-api';
 import { mintTraceId, openProgressStream, type TurnProgress } from '@/lib/progress-stream';
 import { useAuth } from '@/lib/auth/auth-context';
 import { useAgent } from '@/lib/agent-context';
-import type { ChatMessage, PendingDecision } from '@/types/chat';
+import type { AgentCliResult, ChatMessage, PendingDecision } from '@/types/chat';
 import type { SessionTurn } from '@/types/admin';
 
 /** session-store pages the transcript; a long conversation needs a few reads. */
@@ -22,8 +31,13 @@ interface UseChatReturn {
   /** True while the stored transcript for a newly-selected conversation loads. */
   isHydrating: boolean;
   sendMessage: (text: string) => Promise<void>;
-  /** Answer the pending action of the last answer with a button (approve, reject, ...). */
+  /**
+   * Answer a pending action with a button: approve / reject / ... for the last answer,
+   * stop_turn / keep_turn for a message sent while an earlier turn runs.
+   */
   respond: (decision: PendingDecision) => Promise<void>;
+  /** Stop the turn in flight (the session cancels its run and answers it "Stopped."). */
+  stopTurn: () => Promise<void>;
   /** Rate an answer; resolves once the server has it, throws if it refused. */
   rate: (messageId: string, rating: 'up' | 'down') => Promise<void>;
   /** The latest stage of the turn in flight (null before the first, and when idle). */
@@ -45,7 +59,75 @@ const DECISION_LABELS: Record<PendingDecision, string> = {
   approve: 'Approved',
   approve_session: 'Approved for this session',
   reject: 'Rejected',
+  stop_turn: 'Stop the current turn',
+  keep_turn: 'Let it finish',
 };
+
+/** Decisions about the turn in flight: sent at once, rendered as no bubble. */
+const TURN_CONTROLS = new Set<PendingDecision>(['stop_turn', 'keep_turn']);
+
+/**
+ * Turns in flight, kept per conversation in sessionStorage so a reload reattaches to
+ * them (the stream of their trace, and a /status poll) instead of losing the answer.
+ */
+interface InflightTurn {
+  workflowId: string;
+  traceId: string;
+  messageId: string;
+  text: string;
+  startedAt: number;
+  answerTimeout: number;
+}
+
+function inflightKey(agentId: string, sessionId: string): string {
+  return `moco-agent.inflight.${agentId}.${sessionId}`;
+}
+
+function readInflight(agentId: string, sessionId: string): InflightTurn[] {
+  try {
+    const raw = sessionStorage.getItem(inflightKey(agentId, sessionId));
+    const list = raw ? (JSON.parse(raw) as InflightTurn[]) : [];
+    // A turn past its own wait is over one way or the other: the transcript has it.
+    return list.filter((t) => Date.now() - t.startedAt < (t.answerTimeout + 60) * 1000);
+  } catch {
+    return [];
+  }
+}
+
+function writeInflight(agentId: string, sessionId: string, list: InflightTurn[]): void {
+  try {
+    if (list.length) sessionStorage.setItem(inflightKey(agentId, sessionId), JSON.stringify(list));
+    else sessionStorage.removeItem(inflightKey(agentId, sessionId));
+  } catch {
+    // Storage full or disabled: only reattaching after a reload is lost.
+  }
+}
+
+function addInflight(agentId: string, sessionId: string, turn: InflightTurn): void {
+  writeInflight(agentId, sessionId, [...readInflight(agentId, sessionId).filter((t) => t.messageId !== turn.messageId), turn]);
+}
+
+function dropInflight(agentId: string, sessionId: string, messageId: string): void {
+  writeInflight(agentId, sessionId, readInflight(agentId, sessionId).filter((t) => t.messageId !== messageId));
+}
+
+/** The answer bubble for an agent-cli result. */
+function answerMessage(result: AgentCliResult): ChatMessage {
+  return {
+    id: crypto.randomUUID(),
+    role: 'agent',
+    content: result.answer,
+    sources: result.sources ?? [],
+    timestamp: Date.now(),
+    turn: result.turn ?? undefined,
+    route: result.route ?? null,
+    status: result.status,
+    workflowId: result.workflow_id,
+    pendingAction: result.status === 'needs_approval' ? result.pending_action ?? { kind: 'tool_call' } : null,
+    pendingKind: result.status === 'needs_approval' ? result.pending_action?.kind ?? 'tool_call' : undefined,
+    setup: result.setup ?? null,
+  };
+}
 
 /**
  * The stored transcript as this UI renders it. Every entry carries its turn
@@ -92,15 +174,107 @@ export function useChat({ sessionId, onTurnComplete }: UseChatOptions): UseChatR
     readOnly === false && (agentConfig?.config.hitl as { allow_yolo?: boolean } | undefined)?.allow_yolo === true;
   const [yolo, setYolo] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [isLoading, setIsLoading] = useState(false);
+  // Turns in flight: several, when the user writes while one runs (the session
+  // answers the newer one after it, or after the user stops it).
+  const [inflight, setInflight] = useState(0);
+  const isLoading = inflight > 0;
   const [isHydrating, setIsHydrating] = useState(false);
   const [progress, setProgress] = useState<TurnProgress | null>(null);
+  // Bumped on a conversation switch: a turn of the conversation left behind must not
+  // write into the one now shown.
+  const generation = useRef(0);
+
+  /**
+   * Follow one started turn to its answer: progress into the typing indicator,
+   * `turn_running` (it waits behind an earlier turn) as a note with Stop / Let it finish,
+   * and the answer as a bubble that replaces the note.
+   */
+  const followTurn = useCallback(
+    async (
+      turn: { messageId: string; traceId: string; answerTimeout: number },
+      start: (streamResult: Promise<unknown>) => Promise<AgentCliResult>,
+      userMessageId?: string
+    ) => {
+      const gen = generation.current;
+      const noteId = `note-${turn.messageId}`;
+      setInflight((n) => n + 1);
+      let stream: { close: () => void } | null = null;
+      try {
+        const token = await getAuthToken();
+        let resolveResult: (value: unknown) => void = () => {};
+        const streamResult = new Promise<unknown>((resolve) => {
+          resolveResult = resolve;
+        });
+        // Progress (design §11.4): subscribe to this turn's trace before it starts.
+        // Best effort -- a stream that never says ready only delays the start by 2 s.
+        const progressStream = openProgressStream(
+          turn.traceId,
+          token,
+          (p) => {
+            if (gen !== generation.current) return;
+            if (p.stage === 'turn_running') {
+              setMessages((prev) =>
+                prev.some((m) => m.id === noteId)
+                  ? prev
+                  : [
+                      ...prev,
+                      {
+                        id: noteId,
+                        role: 'agent',
+                        content: p.answer ?? 'An earlier message is still being answered.',
+                        timestamp: Date.now(),
+                        status: 'turn_running',
+                        pendingAction: { kind: 'turn_running' },
+                      },
+                    ]
+              );
+              return;
+            }
+            setProgress(p);
+          },
+          (r) => resolveResult(r)
+        );
+        stream = progressStream;
+        await progressStream.ready;
+        const result = await start(streamResult);
+        if (gen !== generation.current) return;
+        setMessages((prev) => [
+          ...prev
+            .filter((m) => m.id !== noteId)
+            .map((m) => (userMessageId && m.id === userMessageId ? { ...m, turn: result.turn ?? undefined } : m)),
+          answerMessage(result),
+        ]);
+        onTurnComplete?.();
+      } catch (err) {
+        if (gen !== generation.current) return;
+        setMessages((prev) => [
+          ...prev.filter((m) => m.id !== noteId),
+          {
+            id: crypto.randomUUID(),
+            role: 'agent',
+            content: '',
+            timestamp: Date.now(),
+            error: err instanceof Error ? err.message : 'Network error',
+          },
+        ]);
+      } finally {
+        stream?.close();
+        dropInflight(agentId, sessionId, turn.messageId);
+        setInflight((n) => Math.max(0, n - 1));
+        if (gen === generation.current) setProgress(null);
+      }
+    },
+    [agentId, sessionId, getAuthToken, onTurnComplete]
+  );
 
   // `cancelled` guards the async gap: switching conversations twice in quick
   // succession must not let the first transcript land on the second.
   useEffect(() => {
     const controller = new AbortController();
     let cancelled = false;
+    generation.current += 1;
+    setInflight(0);
+    setProgress(null);
 
     async function hydrate() {
       setMessages([]);
@@ -130,6 +304,27 @@ export function useChat({ sessionId, onTurnComplete }: UseChatOptions): UseChatR
       } finally {
         if (!cancelled) setIsHydrating(false);
       }
+      if (cancelled) return;
+      // Reattach to turns still in flight before a reload: their question, then their
+      // answer when it comes (the transcript has neither until the turn is committed).
+      for (const turn of readInflight(agentId, sessionId)) {
+        const userMessageId = `inflight-${turn.messageId}`;
+        setMessages((prev) => [
+          ...prev,
+          { id: userMessageId, role: 'user', content: turn.text, timestamp: turn.startedAt },
+        ]);
+        void followTurn(
+          turn,
+          async (streamResult) => {
+            const token = await getAuthToken();
+            const left = turn.answerTimeout * 1000 - (Date.now() - turn.startedAt) + 30_000;
+            return asCliResult(
+              await waitForTurnResult(turn.workflowId, token, { streamResult, deadlineMs: Math.max(30_000, left) })
+            );
+          },
+          userMessageId
+        );
+      }
     }
 
     void hydrate();
@@ -137,6 +332,8 @@ export function useChat({ sessionId, onTurnComplete }: UseChatOptions): UseChatR
       cancelled = true;
       controller.abort();
     };
+    // followTurn changes with the conversation, which this effect already keys on.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [agentId, sessionId, getAuthToken]);
 
   const runTurn = useCallback(
@@ -149,81 +346,78 @@ export function useChat({ sessionId, onTurnComplete }: UseChatOptions): UseChatR
       };
 
       // Whatever the last answer waited on is answered now (by a button or a typed reply).
+      // A note about a turn in flight keeps its buttons: that turn still runs.
       setMessages((prev) => [
-        ...prev.map((m) => (m.pendingAction ? { ...m, pendingAction: null } : m)),
+        ...prev.map((m) => (m.pendingAction && m.pendingAction.kind !== 'turn_running' ? { ...m, pendingAction: null } : m)),
         userMessage,
       ]);
-      setIsLoading(true);
-      setProgress(null);
-      let stream: { close: () => void } | null = null;
+      const traceId = mintTraceId();
+      const messageId = mintMessageId();
+      const answerTimeout = answerTimeoutSec(turnBudgetSec);
+      const request = {
+        agentId,
+        sessionId,
+        message: action ? '' : text,
+        messageId,
+        action,
+        // Every turn, so an entity that stopped on idle gets the switch back at once.
+        ...(allowYolo && { yolo }),
+      };
+      await followTurn(
+        { messageId, traceId, answerTimeout },
+        async (streamResult) =>
+          sendTurn(request, await getAuthToken(), {
+            traceId,
+            answerTimeout,
+            streamResult,
+            onStarted: (workflowId) =>
+              addInflight(agentId, sessionId, {
+                workflowId,
+                traceId,
+                messageId,
+                text: userMessage.content,
+                startedAt: Date.now(),
+                answerTimeout,
+              }),
+          }),
+        userMessage.id
+      );
+    },
+    [agentId, sessionId, getAuthToken, followTurn, turnBudgetSec, allowYolo, yolo]
+  );
 
+  /**
+   * stop_turn / keep_turn: sent at once, no bubbles. The session answers this call
+   * right away; a stopped turn's own answer ("Stopped.") arrives on that turn.
+   */
+  const controlTurn = useCallback(
+    async (decision: 'stop_turn' | 'keep_turn') => {
+      // The choice is made: the note's buttons go (Stop stays on the typing indicator).
+      setMessages((prev) =>
+        prev.map((m) => (m.pendingAction?.kind === 'turn_running' ? { ...m, pendingAction: null } : m))
+      );
       try {
-        const token = await getAuthToken();
-        // Progress (design §11.4): subscribe to this turn's trace before sending it.
-        // Best effort -- a stream that never says ready only delays the send by 2 s.
-        const traceId = mintTraceId();
-        const progressStream = openProgressStream(traceId, token, (p) => setProgress(p));
-        stream = progressStream;
-        await progressStream.ready;
-        const result = await sendTurn(
-          {
-            agentId,
-            sessionId,
-            message: action ? '' : text,
-            messageId: mintMessageId(),
-            action,
-            // Every turn, so an entity that stopped on idle gets the switch back at once.
-            ...(allowYolo && { yolo }),
-          },
-          token,
-          undefined,
-          traceId,
-          answerTimeoutSec(turnBudgetSec)
+        await sendTurn(
+          { agentId, sessionId, message: '', messageId: mintMessageId(), action: { decision } },
+          await getAuthToken(),
+          { traceId: mintTraceId(), answerTimeout: 60 }
         );
-        const turn = result.turn ?? undefined;
-        setMessages((prev) => [
-          ...prev.map((m) => (m.id === userMessage.id ? { ...m, turn } : m)),
-          {
-            id: crypto.randomUUID(),
-            role: 'agent',
-            content: result.answer,
-            sources: result.sources ?? [],
-            timestamp: Date.now(),
-            turn,
-            route: result.route ?? null,
-            status: result.status,
-            workflowId: result.workflow_id,
-            pendingAction: result.status === 'needs_approval' ? result.pending_action ?? { kind: 'tool_call' } : null,
-            pendingKind: result.status === 'needs_approval' ? result.pending_action?.kind ?? 'tool_call' : undefined,
-            setup: result.setup ?? null,
-          },
-        ]);
-        onTurnComplete?.();
       } catch (err) {
-        setMessages((prev) => [
-          ...prev,
-          {
-            id: crypto.randomUUID(),
-            role: 'agent',
-            content: '',
-            timestamp: Date.now(),
-            error: err instanceof Error ? err.message : 'Network error',
-          },
-        ]);
-      } finally {
-        stream?.close();
-        setProgress(null);
-        setIsLoading(false);
+        console.warn(`[chat] ${decision} failed`, err);
       }
     },
-    [agentId, sessionId, getAuthToken, onTurnComplete, turnBudgetSec, allowYolo, yolo]
+    [agentId, sessionId, getAuthToken]
   );
 
   const sendMessage = useCallback((text: string) => runTurn(text), [runTurn]);
   const respond = useCallback(
-    (decision: PendingDecision) => runTurn('', { decision }),
-    [runTurn]
+    (decision: PendingDecision) =>
+      TURN_CONTROLS.has(decision)
+        ? controlTurn(decision as 'stop_turn' | 'keep_turn')
+        : runTurn('', { decision }),
+    [runTurn, controlTurn]
   );
+  const stopTurn = useCallback(() => controlTurn('stop_turn'), [controlTurn]);
 
   const rate = useCallback(
     async (messageId: string, rating: 'up' | 'down', detail?: FeedbackDetail) => {
@@ -245,5 +439,5 @@ export function useChat({ sessionId, onTurnComplete }: UseChatOptions): UseChatR
     [messages, runTurn]
   );
 
-  return { messages, isLoading, isHydrating, sendMessage, respond, rate, progress, retry, allowYolo, yolo, setYolo };
+  return { messages, isLoading, isHydrating, sendMessage, respond, stopTurn, rate, progress, retry, allowYolo, yolo, setYolo };
 }

@@ -75,7 +75,7 @@ main:
       workflow:
         ref: agent-harness-foundation/agent-config
         mode: inline
-        input: {mode: resolve, agent_id: "{{ aid }}"}
+        input: {mode: resolve, agent_id: "{{ aid }}", light: true}
       output:
         set:
           - cfg_result: "{{ _ if isinstance(_, dict) else {} }}"

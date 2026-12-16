@@ -1,0 +1,343 @@
+test_type: unit-test
+# ================================================================================
+# AGENT-SESSION (unit) — the turn in flight: profile-runner runs async (§6.10.3)
+# ================================================================================
+#
+#   apply-profile-result   only THIS run's result counts; handoff results
+#   classify-midturn       a message while the turn runs: stop / keep / defer / invalid
+#   plan-tick              the 15 s tick: reminders, and the turn budget (cancelled)
+#   classify-message       a deferred message is never answered busy
+#   prepare-turn           what is left of the turn, the first reminder, a fresh run id
+#
+# The transitions that act on run_outcome, and the event plumbing, are covered on the
+# dev stage (an async child cannot be driven by events in a unit test).
+# ================================================================================
+
+wfspec:
+  name: agent-session
+
+test_groups:
+
+  # ── apply-profile-result ──────────────────────────────────────────────────
+  - step_name: apply-profile-result
+    test_cases:
+      - id: the-current-runs-result-ends-the-run
+        input:
+          run_id: r1
+          run_outcome:
+          handoff_running: false
+          result: {}
+          profile: {name: rag}
+          profile_event: {run_id: r1, result: {status: ok, answer: "42"}}
+        expect:
+          assert:
+            - "{{ run_outcome == 'done' and result == {'status': 'ok', 'answer': '42'} and profile == {'name': 'rag'} }}"
+
+      - id: a-stale-run-is-ignored
+        input:
+          run_id: r2
+          run_outcome:
+          handoff_running: false
+          result: {}
+          profile: {name: rag}
+          profile_event: {run_id: r1, result: {status: ok, answer: "old"}}
+        expect:
+          assert:
+            - "{{ run_outcome is None and result == {} }}"
+
+      # The user stopped the turn; the cancelled run still managed to report.
+      - id: a-result-after-a-stop-is-ignored
+        input:
+          run_id: r1
+          run_outcome: stopped
+          handoff_running: false
+          result: {status: cancelled, answer: "Stopped."}
+          profile: {name: rag}
+          profile_event: {run_id: r1, result: {status: ok, answer: "late"}}
+        expect:
+          assert:
+            - "{{ run_outcome == 'stopped' and result['answer'] == 'Stopped.' }}"
+
+      - id: a-result-without-a-body-is-an-error
+        input:
+          run_id: r1
+          run_outcome:
+          handoff_running: false
+          result: {}
+          profile: {name: rag}
+          profile_event: {run_id: r1}
+        expect:
+          assert:
+            - "{{ run_outcome == 'done' and result['status'] == 'error' and result['trace']['error']['code'] == 'profile_failed' }}"
+
+      - id: a-handoff-answer-records-where-it-came-from
+        input:
+          run_id: r2
+          run_outcome:
+          handoff_running: true
+          handoff_target: claude
+          first_profile: rag
+          profiles: {claude: {name: claude}}
+          profile: {name: rag}
+          result: {status: handoff, answer: "not mine", handoff: {profile: claude, reason: "needs the web"}}
+          profile_event: {run_id: r2, result: {status: ok, answer: "from claude"}}
+        expect:
+          assert:
+            - "{{ run_outcome == 'done' and result['answer'] == 'from claude' and profile == {'name': 'claude'} }}"
+            - "{{ result['trace']['handoff'] == {'from': 'rag', 'to': 'claude', 'reason': 'needs the web'} }}"
+
+      # Seen live: an ok result carries trace.error = null.
+      - id: a-result-with-a-null-trace-error-is-read
+        input:
+          run_id: r1
+          run_outcome:
+          handoff_running: true
+          handoff_target: claude
+          first_profile: rag
+          profiles: {claude: {name: claude}}
+          profile: {name: rag}
+          result: {status: handoff, handoff: {profile: claude}}
+          profile_event: {run_id: r1, result: {status: ok, answer: "fine", trace: {error: null}}}
+        expect:
+          assert:
+            - "{{ run_outcome == 'done' and result['answer'] == 'fine' and profile == {'name': 'claude'} }}"
+
+      - id: a-failed-handoff-keeps-the-first-answer
+        input:
+          run_id: r2
+          run_outcome:
+          handoff_running: true
+          handoff_target: claude
+          first_profile: rag
+          profiles: {claude: {name: claude}}
+          profile: {name: rag}
+          result: {status: handoff, answer: "not mine", handoff: {profile: claude}}
+          profile_event: {run_id: r2, result: {status: error, trace: {error: {code: profile_failed, message: "boom"}}}}
+        expect:
+          assert:
+            - "{{ run_outcome == 'done' and result['status'] == 'handoff' and result['answer'] == 'not mine' and profile == {'name': 'rag'} }}"
+
+  # ── classify-midturn ──────────────────────────────────────────────────────
+  - step_name: classify-midturn
+    test_cases:
+      - id: stop-turn-stops-the-run
+        input:
+          run_outcome:
+          deferred_message:
+          result: {}
+          turn_ctx: {received_at: "{{ now().isoformat() }}"}
+          midturn: {message: "", message_id: m2, caller_workflow_id: cli-2, action: {decision: stop_turn}}
+        expect:
+          assert:
+            - "{{ midturn_decision == 'stop' and run_outcome == 'stopped' and midturn_status == 'ok' }}"
+            - "{{ result['status'] == 'cancelled' and result['answer'] == 'Stopped.' }}"
+            - "{{ midturn_caller == 'cli-2' and midturn_message_id == 'm2' and midturn_pending is None }}"
+
+      - id: keep-turn-changes-nothing
+        input:
+          run_outcome:
+          deferred_message: {message: "later", message_id: m3}
+          result: {}
+          turn_ctx: {received_at: "{{ now().isoformat() }}"}
+          midturn: {message: "", message_id: m4, caller_workflow_id: cli-4, action: {decision: keep_turn}}
+        expect:
+          assert:
+            - "{{ midturn_decision == 'keep' and run_outcome is None and result == {} }}"
+            - "{{ deferred_message == {'message': 'later', 'message_id': 'm3'} }}"
+
+      - id: a-new-question-is-deferred-and-asked-about
+        input:
+          run_outcome:
+          deferred_message:
+          result: {}
+          turn_ctx: {received_at: "{{ (now() - dt.timedelta(seconds=95)).isoformat() }}"}
+          midturn: {message: "and the weather?", message_id: m5, caller_workflow_id: cli-5, sent_at: "2026-12-15T10:00:00"}
+        expect:
+          assert:
+            - "{{ midturn_decision == 'defer' and midturn_status == 'turn_running' and run_outcome is None }}"
+            - "{{ deferred_message['message'] == 'and the weather?' and deferred_message['deferred'] == True }}"
+            - "{{ midturn_pending['kind'] == 'turn_running' and midturn_pending['options'] == ['stop_turn', 'keep_turn'] }}"
+            - "{{ 'still working' in midturn_answer and '95s' in midturn_answer }}"
+
+      - id: the-newest-deferred-message-wins-and-the-old-caller-is-told
+        input:
+          run_outcome:
+          deferred_message: {message: "first", message_id: m5, caller_workflow_id: cli-5, deferred: true}
+          result: {}
+          turn_ctx: {received_at: "{{ now().isoformat() }}"}
+          midturn: {message: "second", message_id: m6, caller_workflow_id: cli-6}
+        expect:
+          assert:
+            - "{{ deferred_message['message'] == 'second' }}"
+            - "{{ superseded_caller == 'cli-5' and superseded_message_id == 'm5' }}"
+
+      - id: a-stop-does-not-supersede-the-deferred-message
+        input:
+          run_outcome:
+          deferred_message: {message: "first", message_id: m5, caller_workflow_id: cli-5, deferred: true}
+          result: {}
+          turn_ctx: {received_at: "{{ now().isoformat() }}"}
+          midturn: {message: "", message_id: m6, caller_workflow_id: cli-6, action: {decision: stop_turn}}
+        expect:
+          assert:
+            - "{{ deferred_message['message'] == 'first' and superseded_caller == '' }}"
+
+      - id: a-second-stop-after-a-timeout-keeps-the-timeout
+        input:
+          run_outcome: timeout
+          deferred_message:
+          result: {status: cancelled, answer: "took too long"}
+          turn_ctx: {received_at: "{{ now().isoformat() }}"}
+          midturn: {message: "", message_id: m7, caller_workflow_id: cli-7, action: {decision: stop_turn}}
+        expect:
+          assert:
+            - "{{ run_outcome == 'timeout' }}"
+
+      - id: a-message-without-a-message-id-is-invalid
+        input:
+          run_outcome:
+          deferred_message:
+          result: {}
+          turn_ctx: {received_at: "{{ now().isoformat() }}"}
+          midturn: {message: "hi", caller_workflow_id: cli-8}
+        expect:
+          assert:
+            - "{{ midturn_decision == 'invalid' and midturn_status == 'error' and deferred_message is None }}"
+
+      - id: an-empty-message-is-invalid
+        input:
+          run_outcome:
+          deferred_message:
+          result: {}
+          turn_ctx: {received_at: "{{ now().isoformat() }}"}
+          midturn: {message: "  ", message_id: m9, caller_workflow_id: cli-9}
+        expect:
+          assert:
+            - "{{ midturn_decision == 'invalid' and deferred_message is None }}"
+
+  # ── plan-tick: reminders and the turn budget (a fixed 15 s tick) ──────────
+  - step_name: plan-tick
+    test_cases:
+      - id: past-the-turn-budget-the-run-ends-as-cancelled
+        input:
+          config: {limits: {turn_budget_sec: 1800, turn_remind_sec: 120}}
+          turn_ctx: {received_at: "{{ (now() - dt.timedelta(seconds=1805)).isoformat() }}"}
+          run_outcome:
+          next_remind_at_sec: 1920
+          result: {}
+        expect:
+          assert:
+            - "{{ tick_action == 'timeout' and run_outcome == 'timeout' and result['status'] == 'cancelled' }}"
+            - "{{ '30 minutes' in result['answer'] and result['trace']['error']['code'] == 'turn_timeout' }}"
+
+      - id: a-short-budget-is-said-in-seconds
+        input:
+          config: {limits: {turn_budget_sec: 90}}
+          turn_ctx: {received_at: "{{ (now() - dt.timedelta(seconds=95)).isoformat() }}"}
+          run_outcome:
+          next_remind_at_sec: 120
+          result: {}
+        expect:
+          assert:
+            - "{{ '90 seconds' in result['answer'] }}"
+
+      - id: a-due-reminder-is-sent-and-the-next-scheduled
+        input:
+          config: {limits: {turn_budget_sec: 1800, turn_remind_sec: 120}}
+          turn_ctx: {received_at: "{{ (now() - dt.timedelta(seconds=125)).isoformat() }}"}
+          run_outcome:
+          next_remind_at_sec: 120
+          result: {}
+        expect:
+          assert:
+            - "{{ tick_action == 'remind' and next_remind_at_sec == 240 and 124 <= remind_elapsed_sec <= 127 }}"
+            - "{{ run_outcome is None and result == {} }}"
+
+      - id: between-reminders-nothing-happens
+        input:
+          config: {limits: {turn_budget_sec: 1800, turn_remind_sec: 120}}
+          turn_ctx: {received_at: "{{ (now() - dt.timedelta(seconds=60)).isoformat() }}"}
+          run_outcome:
+          next_remind_at_sec: 120
+          result: {}
+        expect:
+          assert:
+            - "{{ tick_action is None and next_remind_at_sec == 120 }}"
+
+      - id: a-run-that-already-ended-is-left-alone
+        input:
+          config: {limits: {turn_budget_sec: 60}}
+          turn_ctx: {received_at: "{{ (now() - dt.timedelta(seconds=100)).isoformat() }}"}
+          run_outcome: done
+          next_remind_at_sec: 120
+          result: {status: ok, answer: "42"}
+        expect:
+          assert:
+            - "{{ tick_action is None and run_outcome == 'done' and result == {'status': 'ok', 'answer': '42'} }}"
+
+  # ── classify-message: a deferred message ──────────────────────────────────
+  - step_name: classify-message
+    test_cases:
+      # Sent during the previous turn with max_queued_messages 0: busy if it had
+      # waited in the buffer, but this one was deferred and told it would run next.
+      - id: a-deferred-message-is-accepted-even-with-no-queue
+        input:
+          config: {limits: {max_queued_messages: 0}}
+          inbound: {message: "and the weather?", message_id: m5, caller_workflow_id: cli-5, sent_at: "2026-12-15T10:00:30", deferred: true}
+          last_turn_started_at: "2026-12-15T10:00:00"
+          last_turn_ended_at: "2026-12-15T10:05:00"
+          last_activity_at: ""
+          yolo: false
+        expect:
+          assert:
+            - "{{ accept == True and turn_ctx['message_id'] == 'm5' }}"
+
+      - id: the-same-message-not-deferred-is-busy
+        input:
+          config: {limits: {max_queued_messages: 0}}
+          inbound: {message: "and the weather?", message_id: m5, caller_workflow_id: cli-5, sent_at: "2026-12-15T10:00:30"}
+          last_turn_started_at: "2026-12-15T10:00:00"
+          last_turn_ended_at: "2026-12-15T10:05:00"
+          last_activity_at: ""
+          yolo: false
+        expect:
+          assert:
+            - "{{ accept == False and reject_status == 'busy' }}"
+
+  # ── prepare-turn: the deadline and the run id ─────────────────────────────
+  - step_name: prepare-turn
+    test_cases:
+      - id: the-profile-budget-is-capped-by-what-is-left-of-the-turn
+        input:
+          config: {limits: {turn_budget_sec: 600}, router: {default_profile: chat}}
+          profiles: {chat: {name: chat, budget_sec: 40}}
+          router_result: {route: chat}
+          turn_ctx: {message: "q", received_at: "{{ (now() - dt.timedelta(seconds=100)).isoformat() }}"}
+          run_id: old
+          run_outcome: done
+          handoff_running: true
+        expect:
+          assert:
+            - "{{ 495 <= turn_deadline_sec <= 500 and budget_sec == 40 }}"
+            - "{{ run_id != 'old' and len(run_id) == 32 and run_outcome is None and handoff_running == False }}"
+            - "{{ next_remind_at_sec == 120 }}"
+
+      - id: profile-budget-sec-lets-a-profile-run-long
+        input:
+          config: {limits: {turn_budget_sec: 1800, profile_budget_sec: 1500}, router: {default_profile: react}}
+          profiles: {react: {name: react, budget_sec: 90}}
+          router_result: {route: react}
+          turn_ctx: {message: "q", received_at: "{{ now().isoformat() }}"}
+        expect:
+          assert:
+            - "{{ budget_sec == 1500 }}"
+
+      - id: no-turn-budget-falls-back-to-the-default
+        input:
+          config: {limits: {}, router: {default_profile: chat}}
+          profiles: {chat: {name: chat, budget_sec: 40}}
+          router_result: {route: chat}
+          turn_ctx: {message: "q", received_at: "{{ now().isoformat() }}"}
+        expect:
+          assert:
+            - "{{ 1795 <= turn_deadline_sec <= 1800 }}"

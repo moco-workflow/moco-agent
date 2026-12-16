@@ -101,6 +101,37 @@ test_cases:
         - "{{ data['resolved_refs']['loop']['wfspec'] == 'agent-harness-prompts/prompt.loop' }}"
         - "{{ data['config_version'] == 'd0.3.0+a0.2.0+g3+u7' }}"
 
+  # light: agent-registry `definition` (no catalogs, profiles or prompts); the same
+  # config, and nothing a caller could cache.
+  - id: light-resolve-gives-the-same-config-without-profiles-or-version
+    input: {mode: resolve, agent_id: skeleton, light: true}
+    mocks:
+      - step_name: load-registry
+        _:
+          ok: true
+          data:
+            definition:
+              agent_id: skeleton
+              harness: ">=0.2"
+              profiles: [chat, rag]
+              router: {default_profile: chat}
+              models: {inference: {model: deepseek-flash}}
+              limits: {retire_after_idle_sec: 3600}
+              access: {admin_user_ids: [root]}
+            versions: {agent: "0.2.0", harness: null}
+      - {step_name: load-defaults, _: *defaults}
+      - {step_name: read-agent-tier, _: *agent_row}
+      - {step_name: read-user-tier, _: *user_row}
+    expect:
+      output:
+        - ok: true
+        - error: null
+      assert:
+        - "{{ data['config']['models']['inference'] == {'provider': 'deepseek', 'model': 'deepseek-flash', 'max_tokens': 1200, 'temperature': 0.5} }}"
+        - "{{ data['config']['profiles'] == ['chat'] and data['config']['access']['admin_user_ids'] == ['root'] }}"
+        - "{{ data['profiles'] == {} and data['resolved_refs'] == {} }}"
+        - "{{ data['config_version'] is None and data['versions']['agent_row'] == 3 }}"
+
   - id: missing-rows-are-version-zero
     input: {mode: resolve, agent_id: skeleton}
     mocks:

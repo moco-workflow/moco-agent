@@ -1,0 +1,117 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# DIAGNOSE.LIST_RUNS — the caller's recent runs from Langfuse, optionally failed ones only
+# ================================================================================
+# langfuse.list_traces with user_id FORCED to the calling user (__user_info__, never an input),
+# newest first, within the last `hours`. `wfspec_name` narrows to one workflow via moco's
+# `wfspec_name:<name>` trace tag. With `failed_only`, each listed trace is read with
+# langfuse.get_trace(errors_only, no io) and only those with errors are kept, each with its
+# root-cause error (an ERROR observation with no ERROR child).
+# Only runs started with tracing on reach Langfuse (enable_otel_trace: agent chats, and children
+# of a traced run, share the run's trace; a plain `moco run` needs --trace).
+# ================================================================================
+
+header:
+  schema_version: 2.0.0
+  workflow_name: diagnose.list_runs
+  metadata:
+    tool:
+      name: diagnose_list_runs
+      description: >-
+        List the user's own recent moco runs (workflow, agent and tool runs) from Langfuse traces,
+        newest first. Use it when something failed or behaved unexpectedly and you need to find the
+        run: set failed_only to get only runs with errors, each with its root-cause error, and
+        wfspec_name to narrow to one workflow (a workflow run inside an agent turn is found under
+        that turn). Then read a run with diagnose_get_run(trace_id). A run that just finished may
+        take a few seconds to appear, and only runs started with tracing on are recorded.
+      parameters:
+        type: object
+        properties:
+          wfspec_name: {type: string, description: "Only runs of this workflow (its workflow_name, e.g. 'ax-personal-assistant-weather')."}
+          hours: {type: integer, description: "Look back this many hours (default 24, at most 168)."}
+          limit: {type: integer, description: "At most this many runs (default 10, at most 20)."}
+          failed_only: {type: boolean, description: "Keep only runs that recorded an error (default false)."}
+      side_effects: read
+      timeout_sec: 120
+
+input:
+  wfspec_name:
+  hours: 24
+  limit: 10
+  failed_only: false
+
+context:
+  uid: ""
+  traces: []
+  details: []
+
+output:
+  user_id: "{{ uid }}"
+  wfspec_name: "{{ wfspec_name or None }}"
+  since: "{{ since }}"
+  failed_only: "{{ bool(failed_only) }}"
+  runs: >-
+    {{ [dict({k: t.get(k) for k in ['trace_id', 'name', 'timestamp', 'tags', 'latency']},
+             **({'error_count': d.get('error_count', 0), 'first_error': d.get('first_error')} if failed_only else {}))
+        for t, d in zip(traces, details if failed_only else [{}] * len(traces))
+        if not failed_only or d.get('error_count', 0) > 0] }}
+  hint: "{{ 'no runs found: a run that just finished may take a few seconds to reach Langfuse, and only runs started with tracing on are recorded (agent chats are; moco run needs --trace)' if not traces else None }}"
+
+main:
+  tasks:
+    - task_name: plan
+      set:
+        - uid: "{{ str(__user_info__.get('user_id') or '') }}"
+        - _hours: "{{ min(168, max(1, int(hours or 24))) }}"
+        - row_limit: "{{ min(20, max(1, int(limit or 10))) }}"
+        - since: "{{ (now() - dt.timedelta(hours=_hours)).isoformat() }}"
+        - tag_filter: "{{ ['wfspec_name:' + str(wfspec_name)] if wfspec_name else None }}"
+
+    - task_name: reject-anonymous
+      raise:
+        if: "{{ not uid }}"
+        type: error
+        error_type: AbortError
+        message: "diagnose.list_runs: no calling user, so there are no runs to list"
+
+    - task_name: list-traces
+      activity:
+        type: langfuse.list_traces
+        input:
+          user_id: "{{ uid }}"
+          tags: "{{ tag_filter }}"
+          from_timestamp: "{{ since }}"
+          limit: "{{ row_limit }}"
+      output:
+        set:
+          # Defence in depth: Langfuse filtered by user already.
+          - traces: "{{ [t for t in ((_ or {}).get('traces') or []) if isinstance(t, dict) and t.get('user_id') == uid] }}"
+
+    - task_name: inspect-traces
+      skip_if: "{{ not failed_only or not traces }}"
+      loop:
+        in: "{{ traces }}"
+        foreach: trace_row
+        execute_mode: parallel
+        do:
+          task_name: get-trace-errors
+          activity:
+            type: langfuse.get_trace
+            input:
+              trace_id: "{{ trace_row['trace_id'] }}"
+              errors_only: true
+              include_io: false
+              max_observations: 50
+          on_error:
+            catch: true
+      output:
+        set:
+          - details: >-
+              {{ [(lambda errs: {
+                     'error_count': int(r.get('error_count') or 0),
+                     'first_error': (lambda leaves: {'name': leaves[0].get('name'),
+                                                     'status_message': str(leaves[0].get('status_message') or '')[:500]} if leaves else None)(
+                         [o for o in errs if o.get('id') not in {e.get('parent_observation_id') for e in errs}] or errs)
+                   })([o for o in (r.get('observations') or []) if isinstance(o, dict) and o.get('level') == 'ERROR'])
+                  if isinstance(r, dict) and r.get('found') else {'error_count': 0}
+                  for r in (_ or [])] }}

@@ -38,3 +38,18 @@ export function BrandMark({ className }: { className?: string }) {
     </svg>
   );
 }
+
+/** Mark plus "Moco Agent", the same lockup shape as moco-ui's "Moco / Console". */
+export function BrandLockup({ className }: { className?: string }) {
+  return (
+    <span className={cn('flex items-center gap-2.5', className)}>
+      <BrandMark className="h-8 w-8" />
+      <span className="flex min-w-0 flex-col leading-none">
+        <span className="text-[0.9375rem] font-semibold tracking-tight text-white">Moco</span>
+        <span className="mt-1 text-[0.6875rem] font-medium uppercase tracking-[0.12em] text-gray-500">
+          Agent
+        </span>
+      </span>
+    </span>
+  );
+}

@@ -1,6 +1,6 @@
 {
     "wfspec_package_name": "agent-personal-assistant",
-    "wfspec_package_version": "0.5.0",
+    "wfspec_package_version": "0.6.0",
     "wfspec_description": "Personal Assistant: the generic agent on the agent harness (design §6.17.7, plan-20). Takes any request and climbs the solve ladder: answer, use an existing tool, compose a one-off workflow, build and publish a reusable tool, or file a capability request. Loaded as agent-personal-assistant/agent.personal-assistant; deployed into the same namespace as agent-harness.",
     "share_to_all": true,
     "sources": ["src/**/*.yaml"],

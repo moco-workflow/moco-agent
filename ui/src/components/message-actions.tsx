@@ -17,6 +17,10 @@ const STATUS_LABELS: Record<string, { label: string; className: string }> = {
   // needs_approval on an ask_user question (pending kind user_input): no approval asked.
   needs_input: { label: 'waiting for your answer', className: 'bg-blue-950 text-blue-300' },
   async_started: { label: 'running in background', className: 'bg-blue-950 text-blue-300' },
+  // Stopped by the user, or out of turn budget (the answer says which).
+  cancelled: { label: 'stopped', className: 'bg-gray-800 text-gray-300' },
+  // A note: this message waits behind a turn still running.
+  turn_running: { label: 'waiting', className: 'bg-blue-950 text-blue-300' },
 };
 
 const SETUP_BADGE = { label: 'setup needed', className: 'bg-amber-950 text-amber-300' };

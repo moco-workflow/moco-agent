@@ -141,7 +141,9 @@ request).
 **4e — grow**
 18. Composites run as content under P-5; draft → trial → registered; the tool-chain → workflow
     compiler (clustered `tool_audit` sequences); retirement of unused packages; repair proposals from
-    platform run telemetry (P-6).
+    platform run telemetry (P-6). Started 2026-12-14: the `moco-diagnose` toolkit lets an agent read
+    the caller's own Langfuse traces (`diagnose_list_runs`, `diagnose_get_run`), so a repair
+    can start from the failing step; turning failures into proposals without a user asking is still open.
 
 ## 6. Tests
 

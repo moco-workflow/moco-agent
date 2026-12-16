@@ -1,6 +1,6 @@
 import { useSearchParams } from 'react-router-dom';
-import { Activity, BarChart3, HeartPulse, Lightbulb, ListChecks } from 'lucide-react';
-import { PageShell } from '@/components/ui/page-shell';
+import { BarChart3, HeartPulse, Lightbulb, ListChecks } from 'lucide-react';
+import { SettingsLayout } from '@/components/ui/settings-layout';
 import { Tabs, type TabItem } from '@/components/ui/tabs';
 import { JobsPanel } from '@/components/activity/jobs-panel';
 import { UsagePanel } from '@/components/activity/usage-panel';
@@ -29,7 +29,7 @@ export function ActivityPage() {
     ...(isAdmin ? [{ id: 'health' as const, label: 'Health', Icon: HeartPulse }] : []),
   ];
   return (
-    <PageShell current="activity" title="Activity" Icon={Activity}>
+    <SettingsLayout section="activity" title="Activity" subtitle="Your background jobs, usage and capability requests.">
       <Tabs tabs={tabs} value={tab} onChange={(id) => setParams(id === 'jobs' ? {} : { tab: id }, { replace: true })} />
       {readOnly === true ? (
         <p className="text-sm text-gray-500">Guests share one identity, so there is no activity to show.</p>
@@ -42,6 +42,6 @@ export function ActivityPage() {
       ) : (
         <JobsPanel />
       )}
-    </PageShell>
+    </SettingsLayout>
   );
 }

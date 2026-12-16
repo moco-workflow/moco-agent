@@ -8,4 +8,4 @@ test_cases:
       assert:
         - "{{ kind == 'chat' and len(messages) == 1 and messages[0]['role'] == 'system' }}"
         - "{{ messages[0]['content'].startswith('You are Personal Assistant') }}"
-        - "{{ all(t in messages[0]['content'] for t in ['moco_search', 'moco_describe', 'Compose', 'Build', 'never invent']) }}"
+        - "{{ all(t in messages[0]['content'] for t in ['moco_search', 'moco_describe', 'Compose', 'Build', 'never invent', 'diagnose_list_runs', 'diagnose_get_run', 'evolve_read_package']) }}"

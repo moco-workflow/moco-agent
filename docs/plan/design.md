@@ -1,6 +1,6 @@
 # moco agent harness — Design
 
-Status: draft v4.4 · Expands `design.draft.md` · Supersedes the architecture of
+Status: draft v4.5 · Expands `design.draft.md` · Supersedes the architecture of
 `moco-examples-internal/moco-agent` (5.7.0), which it reuses in parts (§15). Implementation
 plans: `plan-00-overview.md` onward, in this folder.
 
@@ -85,6 +85,24 @@ a few extensions on top of the harness. The old `moco-agent` becomes the first s
   agent may improve its own harness behind gates, except a protected core.
 - `llama_index.embed` is the similarity layer for capability search, clustering and dedup;
   System One still makes every decision (§6.17.5).
+
+**Changes in v4.5** (long-running turns, 2026-12-15, F85)
+
+- **A turn runs beside the session, not inside it** (§6.10.2-3). `running` starts
+  `profile-runner` as an `async` child and returns; the runner reports a `profile_result` event
+  (matched by `run_id`). The session therefore keeps reading events while a turn runs: a message
+  sent mid-turn is answered `turn_running` (stop that turn, or let it finish) and deferred; a
+  `stop_turn` cancels the run (`builtin.workflow.cancel`, new in moco-core) and the turn is
+  answered `cancelled`; a fixed 15 s tick sends a `long_running` progress event every
+  `limits.turn_remind_sec` and stops the turn past `limits.turn_budget_sec`.
+- **No 120 s ceiling for the UI** (P6 revised). The UI starts `agent-cli` async
+  (`/api/workflow/start`) and takes the result from the event stream (`turn_result#`), polling
+  `/status` as a fallback, so no HTTP request waits on a turn. `turn_budget_sec` defaults to 1800
+  and agent-cli's `answer_timeout_sec` caps at 7200. Blocking callers (CLI, eval) keep the 120 s
+  default wait.
+- **Two platform facts learned** (P17 extended): a state machine DROPS an event no transition
+  from the current state matches, so a waiting turn state needs a handler for every event type;
+  and a state's timer `timeout_sec` is evaluated once, when the machine is built, not on entry.
 
 **Changes from v4.2** (phase-0 measurements folded in; plan-00a §9)
 
@@ -283,7 +301,7 @@ Each of these is a constraint the design works around. Most were learned the har
 | P3 | `builtin.state.*` is key/value with `topic`, `key_pattern`/`topic_pattern` filtering, `limit` and `order_by` (`key`, `last_update_time`, `topic`). There is no search. With `in_global_ns: false` the namespace becomes `<user_id>:<ns>`. | Scope is expressed by namespace, kind by key prefix. Retrieval is list-then-score in an expression, so each scope needs a bounded row count. |
 | P4 | Nothing exposes a Temporal query/update. The only way into a running workflow is an event (`emit_event`, entity start-or-signal). | Synchronous reads (UI) go through `agent-admin` against persist_state, never to the live entity. |
 | P5 | `checkpoint_policy` only works when the `state_machine` *is* the body. | `agent-session`'s body is one state machine. The turn pipeline is states of that same machine. The agent loop is a child, so it may have its own state machine. |
-| P6 | The client's `wait_for` waits 120s and the UI aborts at 130s. | Every synchronous turn must finish within ~110s. Anything longer becomes *async* (§6.12). |
+| P6 | A blocking `/api/workflow/execute` call is bounded by nginx's 300 s per request; agent-cli's `wait_for` defaults to 120 s. | *Revised in v4.5:* the UI starts agent-cli async and reads its event stream, so a turn may run up to `limits.turn_budget_sec` (default 1800 s). Blocking callers (CLI, eval) still wait ≤ 120 s and then get "still running". Work that should outlive a turn is a job (§6.12). |
 | P7 | `mode: detached` falls back to inline when a *file* is run. The CLI bundler only follows literal `workflow.ref` references. | Extensions are referenced by name and only resolve against **deployed** packages. Local development publishes to a dev stage and runs by name (§5.6); tests mock by `task_name` (§18). |
 | P8 | There is no approval primitive. HITL = persisted pending state + a later event. | One generic pending-action mechanism (§6.11). |
 | P9 | `claude_agent.query` runs on the `claude_agent` queue and has no session resumption. `moco_tools` excludes `builtin.state`, `shell`, `claude_agent`. | Claude-based profiles re-pass context through the prompt, and are gated on the agent worker being configured. |
@@ -294,7 +312,7 @@ Each of these is a constraint the design works around. Most were learned the har
 | P14 | `mcp.list_tools` lists a server's tools (all pages, optional `include` filter) with each tool's schemas, a per-tool `hash` over name, description and input/output schema, and a snapshot `hash` over the listing. It raises on connection/protocol errors. | Tool providers import and detect drift without parsing schemas in expressions: they compare hashes (§6.9.4). |
 | P15 | ~~`builtin.state.set_state` has no compare-and-set.~~ **Resolved (platform, 2026-12-08):** every write bumps a row `version` (`get_state_with_ts` returns it), and `set_state` takes `expected_version` (0 = create only) and answers a mismatch with `{ok: false, code: conflict}`. | Rows with two possible writers are written by compare-and-set with a bounded re-read/re-merge retry: memory items (`memory-store`) and config tier rows (`agent-config`). Entity-owned rows keep the one-live-writer rules, deterministic keys keep re-runs idempotent, and background jobs only touch rows of retired sessions (§4.3). |
 | P16 | `wait_for.event.match_expression` filters events by their data. | `agent-cli` waits for the `agent_answer` carrying its own `message_id` (§6.10.2). Verified in phase 0 (`tests/fixtures`). |
-| P17 | A state machine reads its next event only after the current transition chain (on_enter + automatic transitions) has finished. Automatic chains also refuse to revisit a state. | An event that arrives mid-turn waits in Temporal's signal buffer: there is no state in which a turn could enqueue it. Queue depth is enforced from timestamps (§6.10.2), and every turn starts from `idle`. |
+| P17 | A state machine reads its next event only after the current transition chain (on_enter + automatic transitions) has finished. Automatic chains also refuse to revisit a state (an internal transition counts its state as visited). An event no transition from the current state matches is **dropped**. A state's timer `timeout_sec` is evaluated once, when the machine is built. | The turn's profile run is an `async` child (`profile-runner`), so `running` is a waiting state that handles every event type (§6.10.2). A message deferred mid-turn is re-sent to the entity, so it starts a fresh chain. Turn timers are a fixed tick that compares elapsed time with the resolved config. Queue depth for messages buffered during the other turn states is still enforced from timestamps. |
 | P18 | A wfspec name resolves to its whole **package**, which stays loaded for the life of the workflow, across continue-as-new too. `sync` / `async` / `detached` children are started as `<package>/<wfspec>` and resolved afresh. | An entity and its `inline` children run the package version they started with; its `sync` children run the deployed one. A redeploy reaches an entity at its next idle stop (§4.3), and contracts between harness wfspecs stay backward compatible within a major. |
 | P19 | A `sync` child that exceeds its run timeout (`options.retry_policy.timeout_sec`), or fails to start at all (e.g. an unresolvable name), raises in the **parent**, at the task that called it. | Every budgeted `sync` call carries `on_error: {catch: true}` on that task (`run-profile`), which catches the parent-side error too, so a slow profile cannot fail the session entity. (DSL v1's `catch_exception` covered only errors inside the child, which needed an inline guard function.) |
 | P20 | **Resolved 2026-12-08.** `openai.chat.completions` returns the assistant message plus `finish_reason` and the endpoint's `usage` (`null` when it reports none), and `tool_choice` takes an expression (the schema generator now gives every enum field an expression form). (Every activity `retry_policy` field, `timeout_sec` and `max_attempts` included, takes an expression; Temporal enforces the evaluated value.) | `llm-invoke` reports real token counts when every completed request reported usage, else estimates (chars / 4, flagged `estimated`). It passes `tool_choice` through and bounds each request by its `timeout_sec`. |
@@ -338,7 +356,7 @@ because `session-store` owns its row. The memory manager holds long-term memory 
 ### 4.2 Diagram
 
 ```
-  UI / CLI ──▶ agent-cli {agent_id, message} ──(start-or-signal, wait_for ≤120s)──┐
+  UI / CLI ──▶ agent-cli {agent_id, message} ──(start-or-signal, wait_for: UI async ≤ turn budget, CLI ≤120s)──┐
   UI ────────▶ agent-admin {agent_id, op}    ──(persist_state only)               │
                                                                                    ▼
  ┌─────────────────── agent-session  (entity per agent × user × session) ──────────────────────┐
@@ -532,6 +550,7 @@ output:
 | Mode | In | Out |
 | --- | --- | --- |
 | `load` | `agent_id` | `{definition, profiles: {name: profile}, resolved_refs}`: resolves library profiles, checks `harness` compatibility, and checks that every referenced prompt, qset, profile wfspec, provider, check, hook and toolset exists in the deployment. `resolved_refs` maps every logical prompt/qset name to the concrete wfspec name and version (agent-local override or harness), so `prompt-render` never probes for existence at render time (§6.3.3). The session caches the whole result. |
+| `definition` | `agent_id` | `{definition, versions}`: `load`'s definition steps only (loaded, validated), with no package catalog, profile or prompt resolution and no existence checks. For `agent-config resolve` `light` (admin reads that need only the config). |
 | `list` | — | `[{agent_id, display_name, version}]` |
 | `validate` | `definition` | `{valid, errors: [{path, message}]}`: used by CI and by `agent-admin save_config` |
 
@@ -681,7 +700,7 @@ harness defaults  <  agent definition  <  agent global (ns agent.<id>)  <  user 
 
 | Mode | In | Out | Notes |
 | --- | --- | --- | --- |
-| `resolve` | `session_overrides?` | `{config, config_version, tiers, user_settable}` | Merges the definition (via `agent-registry load`) with the stored tiers. `config_version` = the harness and agent package versions (a v2 document has no version of its own) and the stored rows' versions, joined into one token (the expression sandbox has no hash function), so a redeployed definition also changes it. The session caches the config and compares `config_version` every turn. `tiers` (each stored tier's own sections) and `user_settable` serve the Settings UI. |
+| `resolve` | `session_overrides?`, `light?` | `{config, config_version, tiers, user_settable}` | Merges the definition (via `agent-registry load`) with the stored tiers. `light: true` takes the definition from `agent-registry definition` (no package catalogs, profiles or prompt resolution) for callers that need only the config (admin reads, seeds); its `profiles` and `resolved_refs` are empty and its `config_version` null, so it is never cached. `config_version` = the harness and agent package versions (a v2 document has no version of its own) and the stored rows' versions, joined into one token (the expression sandbox has no hash function), so a redeployed definition also changes it. The session caches the config and compares `config_version` every turn. `tiers` (each stored tier's own sections) and `user_settable` serve the Settings UI. |
 | `validate` | `partial, scope` | `{valid, errors}` | Tier allowlist, model capabilities (the `models` catalog in `agent-harness-defaults`), extension references (`agent-registry validate`), extension config schemas. |
 | `save` | `scope: user\|agent, patch` | `{config_version}` | Validates first. `agent` scope requires an admin (`access`: `admin_user_ids` or a namespace admin, §6.13). Bumps the row version. |
 | `reset` | `scope, section?` | `{config_version}` | Deletes the override row, or one section. |
@@ -1998,9 +2017,15 @@ feedback, and the persisted record.
 | `idle` | `subagent_event` | known job | §6.12 | `relaying` |
 | `idle` | `compacted` | `upto_turn` > stored `summary_upto_turn` | apply the new summary, trim `recent`, `session-store put_context` | `idle` |
 | turn states | `compacted` | — | hold it; applied in `delivering` with the same guard | same |
-| turn states | `user_message` | — | not handled: it waits in the signal buffer until the turn ends (P17) | same |
+| `running` / `handing_off` | `user_message` | `stop_turn` | `builtin.workflow.cancel` the run; answer the caller; `result = {status: cancelled, answer: "Stopped."}` | `finalizing` |
+| `running` / `handing_off` | `user_message` | `keep_turn` | answer the caller | same |
+| `running` / `handing_off` | `user_message` | anything else | answer `turn_running` (pending_action `{kind: turn_running, options: [stop_turn, keep_turn]}`); keep it as `deferred_message` (one slot; a replaced one is answered `busy`) | same |
+| `running` / `handing_off` | `profile_result` | `run_id` is the current run's | `result` (a stale run's result is ignored) | `settling` → `handing_off` (handoff) or `finalizing` |
+| `running` / `handing_off` | `sys.timer.tick` (15 s) | every `turn_remind_sec` / past `turn_budget_sec` | `long_running` progress to the caller / cancel the run, `cancelled` with the reason | same / `finalizing` |
+| `running` / `handing_off` | `subagent_event`, `retire`, `compacted`, `titled`, `ping` | — | remembered (`jobs_to_relay`, `pending_retire`) or applied as in `idle`: an unhandled event would be dropped (P17) | same |
+| other turn states | `user_message` | — | not handled: it waits in the signal buffer until the chain settles (P17) | same |
 | `idle` | `user_message` | waited behind more than `max_queued_messages` turns (see below) | emit `agent_answer {message_id, status: busy}` | `idle` |
-| `delivering` | done | — | — | `idle` (a buffered message is then handled from `idle`) |
+| `delivering` | done | — | re-send a `deferred_message` to the entity (a fresh chain: this one may not revisit `running`, P17) | `retiring` (`pending_retire`), `relaying` (`jobs_to_relay`), else `idle` |
 | `idle` | `idle_tick` | pending expired | `hitl expire`; system note in transcript | `idle` |
 | `idle` | `idle_tick` | idle > `session.idle_stop_sec` (600 s), no active job, not due to retire | `memory record {trigger: idle_stop}`, `memory record_episode`; `meta.status` stays `active` (§4.3; implemented as `retiring` with `stop_only`) | `done` |
 | `idle` | `idle_tick` / `retire` | idle > `retire_after_idle_sec` (throwaway: `retire_throwaway_after_idle_sec`), no active job / admin | — | `retiring` |
@@ -2011,10 +2036,10 @@ minted by `agent-cli`). Every `agent_answer` echoes it, and `agent-cli` waits wi
 `match_expression` on its own `message_id`, so an answer can never be delivered to the wrong
 caller.
 
-**Queue depth.** `max_queued_messages` defaults to 1. A queued message waits behind a turn of up
-to ~110s, so its caller's 120s `wait_for` usually expires first. The caller then gets
-`status: error` with the `workflow_id`, and the answer appears in `get_session` later (§6.15.1).
-A deeper queue would only produce more of those.
+**Queue depth.** A message sent while the profile runs is handled in `running` (deferred, see
+the table) and never answered `busy`. Only a message that arrives during the short automatic
+states of a turn waits in the signal buffer; for those, `max_queued_messages` (default 1) applies
+as below.
 
 The queue is Temporal's signal buffer, not session memory (P17), so its depth cannot be counted.
 It is enforced from timestamps instead. `agent-cli` stamps each `user_message` with `sent_at`,
@@ -2038,14 +2063,16 @@ turns, and with depth 1 it is answered `busy`. With depth 0, every queued messag
 | `preparing` | config version check; cost check (§6.10.5); `context-builder conversation`; `knowledge catalog`; available profiles; `guard check_input` (if enabled) | `turn.received` | ~1-2s |
 | `routing` | `query-router` | — | 1-3s typical; 10s cap + optional 15s rewrite |
 | `assembling` | `memory recall`; `context-builder assemble` with `conversation`, `pending_action`, `jobs` as input | — | ~1-3s |
-| `running` | `agent-loop` (`kind: loop`) or the profile wfspec, `sync` with `on_error: {catch: true}`, timeout = `budget_sec` | `tool.before` (inside) | ≤ `budget_sec` |
+| `running` | start `profile-runner` (`async`), which runs `agent-loop` (`kind: loop`) or the profile wfspec `sync` with `on_error: {catch: true}` and reports `profile_result`; meanwhile handle events (§6.10.2) | `tool.before` (inside) | ≤ `budget_sec` |
+| `settling` / `handing_off` | explicit handoff (§6.8.4): a second runner for the target, same event handling | — | ≤ what is left |
 | `resuming` | `hitl resolve` → run the pending action's profile with `resume`, or `job-manager send`; "approve for this session" → `tool-policy grant` first | same | ≤ `budget_sec` |
 | `clarifying` | `result = {status: clarify, answer: router.clarify.question}` | — | 0 |
 | `finalizing` | normalise; fixed apology on `error`; `hitl open` on `needs_approval`; `job-manager start` on `async_started` (from the result's `job_request`); implicit feedback from `router.signals` (§6.10.5) | `answer.ready` | 0 |
 | `delivering` | emit `agent_answer {message_id, ...}`; `session-store commit_turn` (transcript, context, meta incl. usage, and the turn's tool-call audit records); `memory-store touch used_memory`; spawn curator (recording `last_curated_turn`) / compactor / title if due (detached) | — | writes |
 
-`budget_sec = min(profile.budget_sec, limits.turn_budget_sec − elapsed_since_message)`, passed
-to every profile.
+`budget_sec = min(max(profile.budget_sec, limits.profile_budget_sec), limits.turn_budget_sec −
+elapsed_since_message)`, passed to every profile; the runner's own timeout is `budget_sec + 30`,
+a backstop behind the turn-budget tick.
 
 #### 6.10.4 Persisted record — `session-store`
 
@@ -2357,7 +2384,7 @@ input : {agent_id?: string, message: string, session_id?: string, message_id?: s
          # session_id absent → a throwaway session (short retire, §6.10.1)
          # message_id absent → minted; used to match the answer (P16)
 output: {answer, sources: [{title, url}], session_id, message_id, turn, workflow_id,
-         status: ok|declined|needs_approval|async_started|error|clarify|busy,
+         status: ok|declined|needs_approval|async_started|error|clarify|busy|cancelled,
          pending_action: null | {id, kind, summary},
          clarify: null | {options: [profile]},
          route: "<profile>",
@@ -2367,7 +2394,16 @@ output: {answer, sources: [{title, url}], session_id, message_id, turn, workflow
 
 Additive over the old contract: `sources_urls: string[]` and `question_count` are kept for one
 major version. On `wait_for` timeout it returns `status: error` with the `workflow_id` and
-`message_id`; the turn continues in the entity and appears in `get_session` later. While
+`message_id`; the turn continues in the entity and appears in `get_session` later.
+
+**Async use (v4.5).** A UI starts agent-cli with `/api/workflow/start` under a trace id it has
+already subscribed to (`/api/workflow/events/<trace_id>`), passes `answer_timeout_sec` = turn
+budget + a margin (≤ 7200), and reads `progress#` events and finally `turn_result#` (the output
+above); `/api/workflow/status` is the fallback. A message sent while an earlier turn runs logs
+`progress {stage: turn_running, answer, pending_action}` and keeps waiting for its own answer;
+the user's choice is another call with `action: {decision: stop_turn | keep_turn}` and an empty
+message. `progress {stage: long_running, elapsed_sec, can_stop}` arrives every
+`limits.turn_remind_sec` while a turn runs. While
 `job.status` is non-terminal, clients poll `agent-admin get_session` for the relayed result
 (§6.12).
 

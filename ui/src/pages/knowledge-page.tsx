@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Info, Library, Plus } from 'lucide-react';
-import { PageShell } from '@/components/ui/page-shell';
+import { SettingsLayout } from '@/components/ui/settings-layout';
 import { SourceRow } from '@/components/knowledge/source-row';
 import { SourceForm } from '@/components/knowledge/source-form';
 import { useSources } from '@/hooks/use-sources';
@@ -30,10 +30,9 @@ export function KnowledgePage() {
     readOnly === false && (s.scope === 'private' || isAdmin);
 
   return (
-    <PageShell
-      current="knowledge"
+    <SettingsLayout
+      section="knowledge"
       title="Knowledge"
-      Icon={Library}
       subtitle={`Indexed sources an agent can answer from, each with its own vector index. ${displayName} searches the shared sources in its knowledge.sources${privateSearched ? ' and your private ones' : ''}.`}
     >
       {readOnly === true && (
@@ -112,6 +111,6 @@ export function KnowledgePage() {
           ))}
         </div>
       )}
-    </PageShell>
+    </SettingsLayout>
   );
 }

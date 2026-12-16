@@ -586,41 +586,25 @@ main:
                 {{ current is not None and bool(authz.get('allow')) and mode == 'deprecate'
                    and bool(re.match(name_pattern, by_name)) and by_name != sname }}
 
-        - task_name: catalog-agent
-          skip_if: "{{ not valid or mode not in ['validate', 'enable'] or not need_catalog or scope != 'agent' }}"
-          workflow:
-            ref: agent-harness-foundation/package-catalog
-            mode: sync
-            input: {package_name: "agent-{{ aid }}"}
-            options:
-              retry_policy: {timeout_sec: 60, max_attempts: 1}
-          output:
-            set:
-              - cat_agent: "{{ _ or {} }}"
-
-        - task_name: catalog-harness
+        # ONE sync child for every catalog the checks need (package-catalog batched).
+        - task_name: catalog-packages
           skip_if: "{{ not valid or mode not in ['validate', 'enable'] or not need_catalog }}"
           workflow:
             ref: agent-harness-foundation/package-catalog
             mode: sync
-            input: {package_name: "{{ harness_package }}"}
+            input:
+              package_names: >-
+                {{ (['agent-' + str(aid)] if scope == 'agent' else []) + [harness_package]
+                   + ([run_target.split('/')[0]] if run_target and '/' in run_target else []) }}
             options:
               retry_policy: {timeout_sec: 60, max_attempts: 1}
           output:
             set:
-              - cat_harness: "{{ _ or {} }}"
-
-        - task_name: catalog-target
-          skip_if: "{{ not valid or mode not in ['validate', 'enable'] or not run_target or '/' not in run_target }}"
-          workflow:
-            ref: agent-harness-foundation/package-catalog
-            mode: sync
-            input: {package_name: "{{ run_target.split('/')[0] }}"}
-            options:
-              retry_policy: {timeout_sec: 60, max_attempts: 1}
-          output:
-            set:
-              - cat_target: "{{ _ or {} }}"
+              - _cats: "{{ (_ or {}).get('catalogs') or {} }}"
+              - cat_agent: "{{ (_cats.get('agent-' + str(aid)) or {}) if scope == 'agent' else cat_agent }}"
+              - cat_harness: "{{ _cats.get(harness_package) or {} }}"
+              - cat_target: >-
+                  {{ (_cats.get(run_target.split('/')[0]) or {}) if run_target and '/' in run_target else cat_target }}
 
         - task_name: list-global-secrets
           skip_if: "{{ not valid or mode not in ['validate', 'enable'] or not need_secrets }}"

@@ -1,8 +1,8 @@
 test_type: integration-test
 
-# agent-registry (plan-03 steps 1-5). The package catalogs (`catalog-agent`,
-# `catalog-harness` for the harness version, `catalog-library` for the profiles,
-# prompts and qsets), the definition (`load-definition`) and profile loads
+# agent-registry (plan-03 steps 1-5). The package catalogs (one batched
+# `catalog-packages`: the agent, the harness for its version, the library for the
+# profiles, prompts and qsets), the definition (`load-definition`) and profile loads
 # (`load-profile`) are mocked by task name; prompt-render runs for real (it is
 # pure), so resolved_refs is the real resolution over the mocked catalogs.
 
@@ -55,9 +55,8 @@ test_cases:
   - id: load-resolves-profiles-and-prompts-agent-local-first
     input: {mode: load, agent_id: moco}
     mocks:
-      - {step_name: catalog-agent, _: *cat_agent}
-      - {step_name: catalog-harness, _: *cat_harness}
-      - {step_name: catalog-library, _: *cat_library}
+      - step_name: catalog-packages
+        _: {catalogs: {agent-moco: *cat_agent, agent-harness: *cat_harness, agent-harness-prompts: *cat_library}}
       - {step_name: load-definition, _: *definition}
       - {step_name: load-profile, _: *chat}
     expect:
@@ -77,9 +76,8 @@ test_cases:
   - id: an-agent-local-profile-wins-over-the-library
     input: {mode: load, agent_id: moco}
     mocks:
-      - {step_name: catalog-agent, _: *cat_agent_local_chat}
-      - {step_name: catalog-harness, _: *cat_harness}
-      - {step_name: catalog-library, _: *cat_library}
+      - step_name: catalog-packages
+        _: {catalogs: {agent-moco: *cat_agent_local_chat, agent-harness: *cat_harness, agent-harness-prompts: *cat_library}}
       - {step_name: load-definition, _: *definition}
       - {step_name: load-profile, _: *chat}
     expect:
@@ -89,9 +87,8 @@ test_cases:
   - id: a-version-pin-goes-into-the-ref
     input: {mode: load, agent_id: moco}
     mocks:
-      - {step_name: catalog-agent, _: *cat_agent}
-      - {step_name: catalog-harness, _: *cat_harness}
-      - {step_name: catalog-library, _: *cat_library}
+      - step_name: catalog-packages
+        _: {catalogs: {agent-moco: *cat_agent, agent-harness: *cat_harness, agent-harness-prompts: *cat_library}}
       - step_name: load-definition
         _:
           definition:
@@ -108,9 +105,8 @@ test_cases:
   - id: an-undeployed-agent-raises
     input: {mode: load, agent_id: moco}
     mocks:
-      - {step_name: catalog-agent, _: {package: agent-moco, version: null, wfspecs: []}}
-      - {step_name: catalog-harness, _: *cat_harness}
-      - {step_name: catalog-library, _: *cat_library}
+      - step_name: catalog-packages
+        _: {catalogs: {agent-moco: {package: agent-moco, version: null, wfspecs: []}, agent-harness: *cat_harness, agent-harness-prompts: *cat_library}}
     expect:
       error:
         error_type: AbortError
@@ -119,9 +115,8 @@ test_cases:
   - id: an-invalid-definition-raises-with-paths
     input: {mode: load, agent_id: moco}
     mocks:
-      - {step_name: catalog-agent, _: *cat_agent}
-      - {step_name: catalog-harness, _: *cat_harness}
-      - {step_name: catalog-library, _: *cat_library}
+      - step_name: catalog-packages
+        _: {catalogs: {agent-moco: *cat_agent, agent-harness: *cat_harness, agent-harness-prompts: *cat_library}}
       - step_name: load-definition
         _: {definition: {agent_id: moco, harness: "latest", profiles: [chat], router: {default_profile: rag}}}
     expect:
@@ -132,9 +127,8 @@ test_cases:
   - id: an-incompatible-harness-raises
     input: {mode: load, agent_id: moco}
     mocks:
-      - {step_name: catalog-agent, _: *cat_agent}
-      - {step_name: catalog-harness, _: *cat_harness}
-      - {step_name: catalog-library, _: *cat_library}
+      - step_name: catalog-packages
+        _: {catalogs: {agent-moco: *cat_agent, agent-harness: *cat_harness, agent-harness-prompts: *cat_library}}
       - step_name: load-definition
         _: {definition: {agent_id: moco, harness: ">=1.0 <2.0", profiles: [chat]}}
     expect:
@@ -145,9 +139,8 @@ test_cases:
   - id: a-missing-profile-raises
     input: {mode: load, agent_id: moco}
     mocks:
-      - {step_name: catalog-agent, _: *cat_agent}
-      - {step_name: catalog-harness, _: *cat_harness}
-      - {step_name: catalog-library, _: *cat_library}
+      - step_name: catalog-packages
+        _: {catalogs: {agent-moco: *cat_agent, agent-harness: *cat_harness, agent-harness-prompts: *cat_library}}
       - step_name: load-definition
         _: {definition: {agent_id: moco, harness: ">=0.3", profiles: [chat, claude]}}
     expect:
@@ -158,9 +151,8 @@ test_cases:
   - id: a-typo-in-the-persona-prompt-raises
     input: {mode: load, agent_id: moco}
     mocks:
-      - {step_name: catalog-agent, _: *cat_agent}
-      - {step_name: catalog-harness, _: *cat_harness}
-      - {step_name: catalog-library, _: *cat_library}
+      - step_name: catalog-packages
+        _: {catalogs: {agent-moco: *cat_agent, agent-harness: *cat_harness, agent-harness-prompts: *cat_library}}
       - step_name: load-definition
         _: {definition: {agent_id: moco, harness: ">=0.3", persona_prompt: persona.mcoo, profiles: [chat]}}
       - {step_name: load-profile, _: *chat}
@@ -172,9 +164,8 @@ test_cases:
   - id: an-invalid-profile-raises
     input: {mode: load, agent_id: moco}
     mocks:
-      - {step_name: catalog-agent, _: *cat_agent}
-      - {step_name: catalog-harness, _: *cat_harness}
-      - {step_name: catalog-library, _: *cat_library}
+      - step_name: catalog-packages
+        _: {catalogs: {agent-moco: *cat_agent, agent-harness: *cat_harness, agent-harness-prompts: *cat_library}}
       - step_name: load-definition
         _: {definition: {agent_id: moco, harness: ">=0.3", profiles: [chat], profile_overrides: {chat: {loop: {max_steps: 4}}}}}
       - {step_name: load-profile, _: *chat}
@@ -186,9 +177,8 @@ test_cases:
   - id: a-missing-hook-raises
     input: {mode: load, agent_id: moco}
     mocks:
-      - {step_name: catalog-agent, _: *cat_agent}
-      - {step_name: catalog-harness, _: *cat_harness}
-      - {step_name: catalog-library, _: *cat_library}
+      - step_name: catalog-packages
+        _: {catalogs: {agent-moco: *cat_agent, agent-harness: *cat_harness, agent-harness-prompts: *cat_library}}
       - step_name: load-definition
         _: {definition: {agent_id: moco, harness: ">=0.3", profiles: [chat], hooks: [{event: answer.ready, wfspec: hook.moco.link-check}]}}
       - {step_name: load-profile, _: *chat}
@@ -202,13 +192,12 @@ test_cases:
   - id: a-qualified-extension-in-another-deployed-package-is-accepted
     input: {mode: load, agent_id: moco}
     mocks:
-      - {step_name: catalog-agent, _: *cat_agent}
-      - {step_name: catalog-harness, _: *cat_harness}
-      - {step_name: catalog-library, _: *cat_library}
+      - step_name: catalog-packages
+        _: {catalogs: {agent-moco: *cat_agent, agent-harness: *cat_harness, agent-harness-prompts: *cat_library}}
       - step_name: load-definition
         _: {definition: {agent_id: moco, harness: ">=0.3", profiles: [chat], hooks: [{event: answer.ready, wfspec: toolkit-x/hook.shared}]}}
       - {step_name: load-profile, _: *chat}
-      - {step_name: catalog-one-external, _: {package: toolkit-x, version: "0.1.0", wfspecs: [toolkit-x, hook.shared]}}
+      - {step_name: catalog-external, _: {catalogs: {toolkit-x: {package: toolkit-x, version: "0.1.0", wfspecs: [toolkit-x, hook.shared]}}}}
     expect:
       output:
         - ok: true
@@ -216,17 +205,38 @@ test_cases:
   - id: a-qualified-extension-missing-from-its-package-raises
     input: {mode: load, agent_id: moco}
     mocks:
-      - {step_name: catalog-agent, _: *cat_agent}
-      - {step_name: catalog-harness, _: *cat_harness}
-      - {step_name: catalog-library, _: *cat_library}
+      - step_name: catalog-packages
+        _: {catalogs: {agent-moco: *cat_agent, agent-harness: *cat_harness, agent-harness-prompts: *cat_library}}
       - step_name: load-definition
         _: {definition: {agent_id: moco, harness: ">=0.3", profiles: [chat], hooks: [{event: answer.ready, wfspec: toolkit-x/hook.gone}]}}
       - {step_name: load-profile, _: *chat}
-      - {step_name: catalog-one-external, _: {package: toolkit-x, version: "0.1.0", wfspecs: [toolkit-x, hook.shared]}}
+      - {step_name: catalog-external, _: {catalogs: {toolkit-x: {package: toolkit-x, version: "0.1.0", wfspecs: [toolkit-x, hook.shared]}}}}
     expect:
       error:
         error_type: AbortError
         error_message: "agent-registry: agent.moco references wfspec(s) that are not deployed: hooks: toolkit-x/hook.gone"
+
+  # ── definition (load without catalogs) ──────────────────────────────────
+  - id: definition-mode-loads-and-validates-without-catalogs
+    input: {mode: definition, agent_id: moco}
+    mocks:
+      - {step_name: catalog-packages, _: "{{ 1 / 0 }}"}
+      - {step_name: def-load-definition, _: {definition: {agent_id: moco, harness: ">=0.3", profiles: [chat]}, version: "1.2.0"}}
+    expect:
+      output:
+        - ok: true
+        - error: null
+      assert:
+        - "{{ data['definition']['agent_id'] == 'moco' and data['versions'] == {'agent': '1.2.0', 'harness': None} }}"
+
+  - id: definition-mode-raises-on-an-invalid-definition
+    input: {mode: definition, agent_id: moco}
+    mocks:
+      - {step_name: def-load-definition, _: {definition: {agent_id: other, harness: ">=0.3", profiles: [chat]}}}
+    expect:
+      error:
+        error_type: AbortError
+        error_message: "agent-registry: agent.moco is invalid: $.agent_id agent.moco declares other"
 
   - id: a-bad-agent-id-is-invalid-input
     input: {mode: load, agent_id: "../etc"}

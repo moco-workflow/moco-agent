@@ -1,6 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { LogOut, UserRound } from 'lucide-react';
 import { useAuth } from '@/lib/auth/auth-context';
+import { useDismiss } from '@/lib/use-dismiss';
 
 /** "ada.lovelace@corp.com" -> "AL"; a single-word label -> its first two letters. */
 function initialsFor(label: string): string {
@@ -26,21 +27,8 @@ export function UserMenu({ className = '' }: { className?: string }) {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [open]);
+  const close = useCallback(() => setOpen(false), []);
+  useDismiss(rootRef, open, close);
 
   if (!user) return null;
 
@@ -56,12 +44,12 @@ export function UserMenu({ className = '' }: { className?: string }) {
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label="Account menu"
-        className="flex items-center gap-2 rounded-lg py-1 pl-1 pr-2 text-xs transition-colors hover:bg-gray-800"
+        className="flex items-center gap-2 rounded-lg py-1 pl-1 pr-1 text-xs transition-colors hover:bg-gray-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 sm:pr-2"
       >
         <span className="flex h-7 w-7 items-center justify-center rounded-full bg-blue-500/10 text-[0.6875rem] font-semibold text-blue-400">
           {isGuest ? <UserRound className="h-3.5 w-3.5" /> : initialsFor(label)}
         </span>
-        <span className="hidden max-w-[14rem] truncate text-gray-400 sm:block">{label}</span>
+        <span className="hidden max-w-[10rem] truncate text-gray-400 lg:block">{label}</span>
       </button>
 
       {open && (

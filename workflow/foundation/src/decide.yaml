@@ -184,6 +184,8 @@ functions:
               model: "{{ cls.get('model') }}"
               base_url: "{{ cls.get('base_url') }}"
               apikey_secret_key: "{{ cls.get('apikey_secret_key') }}"
+              # moco-systemone reads plain JSON only; the SDK zstd-compresses bodies >= 1 KB by default.
+              compression: false
             options:
               retry_policy: {timeout_sec: "{{ call_timeout }}", max_attempts: "{{ call_attempts }}"}
           output:

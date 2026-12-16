@@ -1,0 +1,63 @@
+test_type: integration-test
+
+# diagnose.list_runs: langfuse.list_traces scoped to the calling user, optionally narrowed to a
+# workflow, and with failed_only each trace read back for its errors. Mocks by task name; a mock
+# sees the workflow's context (uid, tag_filter, row_limit, trace_row), so it pins what was sent.
+
+wfspec:
+  name: diagnose.list_runs
+
+test_cases:
+  - id: lists-only-the-callers-runs
+    input: {}
+    mocks:
+      - step_name: list-traces
+        _: >-
+          {{ {'traces': [{'trace_id': 't1', 'name': 'agent-cli', 'user_id': uid, 'tags': ['wfspec_name:agent-cli'], 'latency': 1.5},
+                         {'trace_id': 't2', 'name': 'weather', 'user_id': uid},
+                         {'trace_id': 'tx', 'name': 'theirs', 'user_id': 'someone-else-zz'}]}
+             if uid == str(__user_info__.get('user_id')) and tag_filter is None and row_limit == 10 else 1 / 0 }}
+      - {step_name: get-trace-errors, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ [r['trace_id'] for r in runs] == ['t1', 't2'] }}"
+        - "{{ runs[0] == {'trace_id': 't1', 'name': 'agent-cli', 'timestamp': None, 'tags': ['wfspec_name:agent-cli'], 'latency': 1.5} }}"
+        - "{{ failed_only == False and hint is None }}"
+
+  - id: a-workflow-name-becomes-a-tag-and-limits-are-clamped
+    input: {wfspec_name: ax-pa-weather, limit: 50, hours: 1000}
+    mocks:
+      - step_name: list-traces
+        _: "{{ {'traces': []} if tag_filter == ['wfspec_name:ax-pa-weather'] and row_limit == 20 else 1 / 0 }}"
+    expect:
+      assert:
+        - "{{ runs == [] and wfspec_name == 'ax-pa-weather' }}"
+        - "{{ hint is not None and 'few seconds' in hint }}"
+        - "{{ since[:4].isdigit() and '+00:00' in since }}"
+
+  - id: failed-only-keeps-runs-with-errors-and-names-the-root-cause
+    input: {failed_only: true}
+    mocks:
+      - step_name: list-traces
+        _: "{{ {'traces': [{'trace_id': 't1', 'name': 'weather', 'user_id': uid}, {'trace_id': 't2', 'name': 'ok-run', 'user_id': uid}]} }}"
+      - step_name: get-trace-errors
+        _: >-
+          {{ {'found': True, 'error_count': 2, 'observations': [
+                 {'id': 'a', 'level': 'ERROR', 'name': '[workflow] weather', 'status_message': 'task failed'},
+                 {'id': 'b', 'parent_observation_id': 'a', 'level': 'ERROR', 'name': '[activity] http.request', 'status_message': 'HTTP 500 from api'}]}
+             if trace_row['trace_id'] == 't1' else {'found': True, 'error_count': 0, 'observations': []} }}
+    expect:
+      assert:
+        - "{{ [r['trace_id'] for r in runs] == ['t1'] }}"
+        - "{{ runs[0]['error_count'] == 2 }}"
+        - "{{ runs[0]['first_error'] == {'name': '[activity] http.request', 'status_message': 'HTTP 500 from api'} }}"
+
+  - id: failed-only-skips-a-run-not-yet-ingested
+    input: {failed_only: true}
+    mocks:
+      - step_name: list-traces
+        _: "{{ {'traces': [{'trace_id': 't1', 'user_id': uid}]} }}"
+      - {step_name: get-trace-errors, _: {found: false, trace_id: t1}}
+    expect:
+      assert:
+        - "{{ runs == [] }}"

@@ -2,8 +2,12 @@ import { config } from './config';
 
 /**
  * One stage of a turn, as agent-cli logs it (`progress#`, design §11.4). `stage` is
- * received | routed | running | searching | thinking | calling | answered; the other
- * keys depend on the stage.
+ * received | routed | running | searching | thinking | calling | answered, or:
+ * - `long_running` (every limits.turn_remind_sec while the turn runs: elapsed_sec,
+ *   can_stop) -- offer to stop it;
+ * - `turn_running` (this message arrived while an earlier turn runs: answer,
+ *   pending_action) -- it is answered after that turn, unless the user stops it.
+ * The other keys depend on the stage.
  */
 export interface TurnProgress {
   stage: string;
@@ -13,6 +17,10 @@ export interface TurnProgress {
   tool?: string;
   step?: number;
   turn?: number;
+  elapsed_sec?: number;
+  can_stop?: boolean;
+  answer?: string;
+  pending_action?: { kind?: string; summary?: string; options?: string[] } | null;
 }
 
 /** How long to wait for the stream's `ready` frame before sending the turn anyway. */
@@ -32,8 +40,9 @@ export interface ProgressStream {
 
 /**
  * Follow a run's stream events (`GET /api/workflow/events/{trace_id}`) and report every
- * `progress` value. Open it BEFORE posting the turn with the same trace_id, or the
- * first stages are missed. Streaming is always on; no debug_mode is needed.
+ * `progress` value, and agent-cli's `turn_result` (its output) to `onResult`. Open it
+ * BEFORE starting the turn with the same trace_id, or the first stages are missed.
+ * Streaming is always on; no debug_mode is needed.
  *
  * fetch, not EventSource: EventSource cannot send the Authorization header. Best effort
  * throughout -- no RabbitMQ, an old server or a dropped connection only means no
@@ -42,7 +51,8 @@ export interface ProgressStream {
 export function openProgressStream(
   traceId: string,
   token: string | null | undefined,
-  onProgress: (progress: TurnProgress) => void
+  onProgress: (progress: TurnProgress) => void,
+  onResult?: (result: unknown) => void
 ): ProgressStream {
   const controller = new AbortController();
   let markReady: () => void = () => {};
@@ -62,7 +72,12 @@ export function openProgressStream(
         event_type?: string;
         event_data?: { key?: string; value?: unknown };
       };
-      if (parsed.event_type !== 'debug_data' || parsed.event_data?.key !== 'progress') return;
+      if (parsed.event_type !== 'debug_data') return;
+      if (parsed.event_data?.key === 'turn_result') {
+        onResult?.(parsed.event_data.value);
+        return;
+      }
+      if (parsed.event_data?.key !== 'progress') return;
       const value = parsed.event_data.value;
       if (value && typeof value === 'object' && typeof (value as TurnProgress).stage === 'string') {
         onProgress(value as TurnProgress);
@@ -131,7 +146,19 @@ export function describeProgress(progress: TurnProgress | null): string {
       return progress.tool ? `Using ${progress.tool}...` : 'Using a tool...';
     case 'answered':
       return 'Finishing...';
+    case 'long_running':
+      return `Still working (${formatElapsed(progress.elapsed_sec)})...`;
+    case 'turn_running':
+      return 'Waiting for the earlier message to finish...';
     default:
       return 'Thinking...';
   }
+}
+
+/** 95 -> "1m 35s", 40 -> "40s". */
+export function formatElapsed(sec: number | undefined): string {
+  const total = Math.max(0, Math.round(sec ?? 0));
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return m > 0 ? `${m}m ${s}s` : `${s}s`;
 }

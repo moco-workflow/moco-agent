@@ -14,9 +14,11 @@ interface MessageListProps {
   onRate?: (messageId: string, rating: 'up' | 'down', detail?: FeedbackDetail) => Promise<void>;
   /** Ask a setup-failed question again (F70). */
   onRetry?: (messageId: string) => Promise<void>;
+  /** Stop the turn in flight (offered on the typing indicator when it runs long). */
+  onStop?: () => Promise<void>;
 }
 
-export function MessageList({ messages, isLoading, progress = null, onRespond, onRate, onRetry }: MessageListProps) {
+export function MessageList({ messages, isLoading, progress = null, onRespond, onRate, onRetry, onStop }: MessageListProps) {
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -33,12 +35,18 @@ export function MessageList({ messages, isLoading, progress = null, onRespond, o
         <MessageBubble
           key={msg.id}
           message={msg}
-          onRespond={i === messages.length - 1 && !isLoading ? onRespond : undefined}
+          // The last answer's action, once nothing runs; a `turn_running` note's
+          // Stop / Let it finish, exactly while its turn runs.
+          onRespond={
+            (i === messages.length - 1 && !isLoading) || (msg.pendingAction?.kind === 'turn_running' && isLoading)
+              ? onRespond
+              : undefined
+          }
           onRate={onRate ? (rating, detail) => onRate(msg.id, rating, detail) : undefined}
           onRetry={onRetry && !isLoading ? () => onRetry(msg.id) : undefined}
         />
       ))}
-      {isLoading && <TypingIndicator progress={progress} />}
+      {isLoading && <TypingIndicator progress={progress} onStop={onStop} />}
       <div ref={endRef} />
     </div>
   );
