@@ -1,0 +1,155 @@
+test_type: integration-test
+
+# source-index (design §6.5.3, F86): the description index, one document per source.
+# upsert writes `shared|<name>` / `<h>|<name>` documents with {name, scope, owner}
+# metadata into kbd_<model checksum>; shared documents need `access` write (mocked by
+# `authorize-shared-write`); search runs one filtered query per owner and keeps each
+# source's best chunk. The llama_index activities are mocked by task name. A mock that
+# checks what the workflow built answers `1 / 0` when it is wrong: the task's on_error
+# then turns it into ok: false, which the case asserts against.
+
+wfspec:
+  name: source-index
+
+test_data:
+  config: &config {models: {embedding: {model_name: m, embed_dim: 8}}, knowledge: {pgvector_secret_key: ""}, access: {}}
+  allow: &allow {ok: true, data: {allow: true}}
+  deny: &deny {ok: true, data: {allow: false, reason: not_admin}}
+  rows: &rows
+    - {name: moco-docs, scope: shared, description: "Moco docs", keywords: [workflow, retry], summary: {text: "How to write and run moco workflows.", topics: [wfspec, activities]}}
+    - {name: my-notes, scope: private, description: "mine"}
+  sentinel: &sentinel "{{ 1 / 0 }}"
+
+test_cases:
+  - id: upsert-writes-one-document-per-source-into-the-model-table
+    input: {mode: upsert, config: *config, rows: *rows}
+    mocks:
+      - {step_name: authorize-shared-write, _: *allow}
+      - step_name: index-descriptions
+        _: >-
+          {{ {'ok': True} if (re.match(r'^kbd_[0-9a-f]{8}$', vectordb['table_name'])
+                              and [t['id'] for t in texts] == ['shared|moco-docs', owner_h + '|my-notes']
+                              and texts[0]['metadata'] == {'name': 'moco-docs', 'scope': 'shared', 'owner': 'shared'}
+                              and texts[1]['metadata']['owner'] == owner_h
+                              and 'Keywords: workflow, retry' in texts[0]['text']
+                              and 'How to write and run moco workflows.' in texts[0]['text']
+                              and 'Topics: wfspec, activities' in texts[0]['text']) else 1 / 0 }}
+    expect:
+      output:
+        - ok: true
+      assert:
+        - "{{ data['indexed'] == [{'name': 'moco-docs', 'scope': 'shared'}, {'name': 'my-notes', 'scope': 'private'}] and data['skipped'] == [] }}"
+
+  - id: another-embedding-model-gets-another-table
+    input: {mode: upsert, config: {models: {embedding: {model_name: other, embed_dim: 8}}, knowledge: {}}, rows: [{name: my-notes, scope: private}]}
+    mocks:
+      - {step_name: authorize-shared-write, _: *sentinel}
+      - step_name: index-descriptions
+        _: "{{ {'ok': True} if vectordb['table_name'] != 'kbd_' + '%08x' % (sum(ord(c) * pow(31, i, 4294967296) for i, c in enumerate('m|None|8')) % 4294967296) else 1 / 0 }}"
+    expect:
+      output:
+        - ok: true
+
+  - id: without-shared-write-the-shared-rows-are-skipped-not-an-error
+    input: {mode: upsert, config: *config, rows: *rows}
+    mocks:
+      - {step_name: authorize-shared-write, _: *deny}
+      - step_name: index-descriptions
+        _: "{{ {'ok': True} if [t['id'] for t in texts] == [owner_h + '|my-notes'] else 1 / 0 }}"
+    expect:
+      output:
+        - ok: true
+      assert:
+        - "{{ data['skipped'] == [{'name': 'moco-docs', 'scope': 'shared'}] and data['indexed'] == [{'name': 'my-notes', 'scope': 'private'}] }}"
+
+  - id: nothing-writable-calls-nothing
+    input: {mode: upsert, config: *config, rows: [{name: moco-docs, scope: shared}, {name: "Bad Name", scope: shared}]}
+    mocks:
+      - {step_name: authorize-shared-write, _: *deny}
+      - {step_name: index-descriptions, _: *sentinel}
+    expect:
+      output:
+        - ok: true
+      assert:
+        - "{{ data['indexed'] == [] and data['skipped'] == [{'name': 'moco-docs', 'scope': 'shared'}] }}"
+
+  - id: a-failing-index-is-ok-false-never-a-raise
+    input: {mode: upsert, config: *config, rows: *rows}
+    mocks:
+      - {step_name: authorize-shared-write, _: *allow}
+      - {step_name: index-descriptions, _: *sentinel}
+    expect:
+      output:
+        - ok: false
+      assert:
+        - "{{ error['code'] == 'index_failed' and error['retryable'] == True }}"
+
+  - id: no-embedding-model-is-unavailable
+    input: {mode: search, config: {models: {}}, query: "retries"}
+    mocks:
+      - {step_name: search-owner, _: *sentinel}
+    expect:
+      output:
+        - ok: false
+      assert:
+        - "{{ error['code'] == 'unavailable' }}"
+
+  - id: delete-removes-the-documents-by-id
+    input: {mode: delete, config: *config, rows: [{name: moco-docs, scope: shared}, {name: my-notes, scope: private}]}
+    mocks:
+      - {step_name: authorize-shared-write, _: *allow}
+      - step_name: delete-descriptions
+        _: "{{ {'ok': True} if doc_ids == ['shared|moco-docs', owner_h + '|my-notes'] else 1 / 0 }}"
+    expect:
+      output:
+        - ok: true
+      assert:
+        - "{{ len(data['deleted']) == 2 }}"
+
+  - id: search-reads-shared-only-and-keeps-the-best-chunk-per-source
+    input: {mode: search, config: *config, query: "how do retries work", top_k: 5}
+    mocks:
+      - step_name: search-owner
+        _: >-
+          {{ {'nodes': [{'score': 0.62, 'metadata': {'name': 'moco-docs', 'scope': 'shared', 'owner': 'shared'}},
+                        {'score': 0.81, 'metadata': {'name': 'moco-docs', 'scope': 'shared', 'owner': 'shared'}},
+                        {'score': 0.40, 'metadata': {'name': 'k8s-runbooks', 'scope': 'shared', 'owner': 'shared'}},
+                        {'score': 0.99, 'metadata': {'name': 'theirs', 'scope': 'private', 'owner': 'ffffffff'}}]}
+             if search_owner == 'shared' else 1 / 0 }}
+    expect:
+      output:
+        - ok: true
+      assert:
+        - "{{ data['hits'] == [{'name': 'moco-docs', 'scope': 'shared', 'score': 0.81}, {'name': 'k8s-runbooks', 'scope': 'shared', 'score': 0.4}] }}"
+
+  - id: include-private-adds-the-callers-own-documents
+    input: {mode: search, config: *config, query: "my notes", include_private: true}
+    mocks:
+      - step_name: search-owner
+        _: >-
+          {{ {'nodes': [{'score': 0.5, 'metadata': {'name': 'moco-docs', 'scope': 'shared', 'owner': 'shared'}}]}
+             if search_owner == 'shared' else
+             {'nodes': [{'score': 0.7, 'metadata': {'name': 'my-notes', 'scope': 'private', 'owner': search_owner}}]} }}
+    expect:
+      assert:
+        - "{{ [h['name'] for h in data['hits']] == ['my-notes', 'moco-docs'] }}"
+
+  - id: a-failing-search-is-ok-false
+    input: {mode: search, config: *config, query: "q"}
+    mocks:
+      - {step_name: search-owner, _: [1]}
+    expect:
+      output:
+        - ok: false
+      assert:
+        - "{{ data['hits'] == [] and error['code'] == 'search_failed' }}"
+
+  - id: an-empty-query-finds-nothing-and-calls-nothing
+    input: {mode: search, config: *config, query: "  "}
+    mocks:
+      - {step_name: search-owner, _: *sentinel}
+    expect:
+      output:
+        - ok: true
+      assert:
+        - "{{ data['hits'] == [] }}"

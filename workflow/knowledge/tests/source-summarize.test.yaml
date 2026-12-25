@@ -1,0 +1,79 @@
+test_type: integration-test
+
+# source-summarize (design §6.5.3, F86): sample a source's passages (or take the given
+# ones), then one llm-invoke(utility, prompt.knowledge.summarize). Pure; never raises.
+# The sample query (`sample-query`, one per query) and the model call (`summarize`,
+# llm-invoke's envelope) are mocked by task name.
+
+wfspec:
+  name: source-summarize
+
+test_data:
+  config: &config {models: {embedding: {model_name: m, embed_dim: 8}}, knowledge: {pgvector_secret_key: ""}}
+  row: &row {name: moco-docs, kind: pgvector, description: "Moco docs", keywords: [workflow], table_name: kb_moco_docs, embed_model_info: {model_name: m, embed_dim: 8}}
+  nodes: &nodes
+    nodes:
+      - {text: "A wfspec declares tasks.", metadata: {title: "Tasks"}}
+      - {text: "Retries are set per activity.", metadata: {file_name: "retry.md"}}
+  sentinel: &sentinel "{{ 1 / 0 }}"
+
+test_cases:
+  - id: a-pgvector-source-is-sampled-and-summarized
+    input: {agent_id: a, row: *row, config: *config}
+    mocks:
+      - {step_name: sample-query, _: *nodes}
+      - step_name: summarize
+        _: "{{ {'ok': True, 'data': {'parsed': {'summary': 'Moco workflow authoring: wfspec syntax, activities, retries.', 'topics': ['Wfspec', 'retries', ' ']}, 'model': 'utility-m'}} if len(picked) == 2 and picked[0]['title'] == 'Tasks' and picked[1]['title'] == 'retry.md' else 1 / 0 }}"
+    expect:
+      output:
+        - ok: true
+      assert:
+        - "{{ data['summary']['text'] == 'Moco workflow authoring: wfspec syntax, activities, retries.' }}"
+        - "{{ data['summary']['topics'] == ['wfspec', 'retries'] and data['summary']['origin'] == 'generated' }}"
+        - "{{ data['summary']['model'] == 'utility-m' and data['sampled'] == 2 }}"
+
+  - id: given-passages-are-used-without-a-query
+    input: {agent_id: a, row: {name: jira-kb, kind: wfspec, description: "Jira"}, config: *config, passages: [{title: "PROJ-1", text: "Login fails"}, {text: "Login fails"}]}
+    mocks:
+      - {step_name: sample-query, _: *sentinel}
+      - step_name: summarize
+        _: "{{ {'ok': True, 'data': {'parsed': {'summary': 'Jira issues'}}} if len(picked) == 1 else 1 / 0 }}"
+    expect:
+      output:
+        - ok: true
+      assert:
+        - "{{ data['summary']['text'] == 'Jira issues' and data['summary']['topics'] == [] }}"
+
+  - id: nothing-to-sample-is-no-content-and-no-model-call
+    input: {agent_id: a, row: *row, config: *config}
+    mocks:
+      - {step_name: sample-query, _: {nodes: []}}
+      - {step_name: summarize, _: *sentinel}
+    expect:
+      output:
+        - ok: false
+        - data: null
+      assert:
+        - "{{ error['code'] == 'no_content' }}"
+
+  - id: a-failed-model-call-is-ok-false
+    input: {agent_id: a, row: *row, config: *config}
+    mocks:
+      - {step_name: sample-query, _: *nodes}
+      - {step_name: summarize, _: {ok: false, data: null, error: {code: timeout, message: "t", retryable: true}}}
+    expect:
+      output:
+        - ok: false
+      assert:
+        - "{{ error['code'] == 'timeout' }}"
+
+  - id: a-raising-model-call-is-caught
+    input: {agent_id: a, row: *row, config: *config}
+    mocks:
+      - {step_name: sample-query, _: *nodes}
+      - {step_name: summarize, _: *sentinel}
+    expect:
+      output:
+        - ok: false
+      assert:
+        - "{{ error['code'] == 'summarize_failed' }}"

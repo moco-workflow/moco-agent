@@ -52,8 +52,9 @@ context:
     - name: knowledge_search
       title: Search knowledge
       description: >-
-        Search the indexed knowledge sources this agent may use. Returns numbered passages
-        with titles and links. Use it for documentation and how-to questions.
+        Search the indexed knowledge sources this agent may use: the sources whose
+        descriptions best match the query are searched. Returns numbered passages with
+        titles and links. Use it for documentation and how-to questions.
       parameters:
         type: object
         properties:

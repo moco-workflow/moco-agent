@@ -52,6 +52,7 @@ context:
     - {name: guard.input, kind: system_one, owner: harness}
     - {name: guard.output, kind: system_one, owner: harness}
     - {name: guard.tool, kind: system_one, owner: harness}
+    - {name: knowledge.summarize, kind: chat, owner: harness}
     - {name: loop, kind: chat, owner: harness}
     - {name: memory.command, kind: system_one, owner: harness}
     - {name: memory.extract, kind: chat, owner: harness}

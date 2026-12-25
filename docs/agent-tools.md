@@ -48,6 +48,9 @@ Tools are grouped into **toolsets** (§6.9.6). Agents reference toolsets, never 
 | `moco-diagnose` | `diagnose_list_runs`, `diagnose_get_run` (read, auto) | personal-assistant. A workflow provider over the `moco-diagnose` toolkit (`toolkits/moco-diagnose`); see [Self-diagnosis](#self-diagnosis-the-moco-diagnose-toolkit) |
 
 The built-in tools live in `workflow/tools/src/tool-catalog.yaml` and are not stored as rows.
+`knowledge_search` searches only the sources whose descriptions best match the query (at most
+`knowledge.select_top_k`, picked by the description index; design §6.5.3), including the
+user's private sources when the agent allows them.
 The ops-assistant tools come from `agents/ops-assistant/src/tools.ops-assistant.yaml`, which
 `scripts/dev-stage.sh seed ops-assistant` installs.
 

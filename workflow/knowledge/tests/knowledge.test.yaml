@@ -22,6 +22,10 @@ test_data:
         - {name: hr-policies, scope: shared, status: ready, kind: pgvector, description: "HR", keywords: [], table_name: kb_hr_policies, embed_model_info: {}}
         - {name: my-notes, scope: private, status: ready, kind: pgvector, description: "mine", keywords: [], table_name: kb_u_1_my_notes, embed_model_info: {}}
         - {name: moco-docs, scope: private, status: ready, kind: pgvector, description: "my copy", keywords: [], table_name: kb_u_1_moco_docs, embed_model_info: {}}
+  config_many: &config_many
+    knowledge: {sources: [moco-docs, k8s-runbooks, hr-policies], allow_user_sources: true, top_k_per_source: 4, max_chunks: 4, select_top_k: 2, pgvector_secret_key: ""}
+  config_min_score: &config_min_score
+    knowledge: {sources: [moco-docs, k8s-runbooks, hr-policies], allow_user_sources: false, top_k_per_source: 4, max_chunks: 4, select_top_k: 2, select_min_score: 0.5, pgvector_secret_key: ""}
   ready_row: &ready_row
     ok: true
     data: {source: {name: moco-docs, scope: shared, status: ready, kind: pgvector, table_name: kb_moco_docs, refresh: {sources: [{kind: site, url: "http://x"}], every_hours: 24}}}
@@ -157,6 +161,21 @@ test_cases:
       - {step_name: mark-deleting, _: {ok: true, data: {source: {status: deleting}}, error: null}}
       - {step_name: drop-table, _: {table_name: kb_moco_docs, dropped: true}}
       - {step_name: mark-removed, _: {ok: true, data: {source: null}, error: null}}
+      - {step_name: unindex-deleted, _: {ok: true, data: {deleted: [{name: moco-docs, scope: shared}]}}}
+    expect:
+      output:
+        - ok: true
+        - data: {removed: moco-docs}
+
+  # The description index is derived: a failing unindex does not fail the delete.
+  - id: a-failing-unindex-still-deletes
+    input: {mode: delete, config: {knowledge: {pgvector_secret_key: K}}, name: moco-docs}
+    mocks:
+      - {step_name: read-for-delete, _: {ok: true, data: {source: {name: moco-docs, status: ready, table_name: kb_moco_docs}}, error: null}}
+      - {step_name: mark-deleting, _: {ok: true, data: {source: {status: deleting}}, error: null}}
+      - {step_name: drop-table, _: {table_name: kb_moco_docs, dropped: true}}
+      - {step_name: mark-removed, _: {ok: true, data: {source: null}, error: null}}
+      - {step_name: unindex-deleted, _: "{{ 1 / 0 }}"}
     expect:
       output:
         - ok: true
@@ -198,10 +217,17 @@ test_cases:
       - {step_name: register-wfspec-row, _: {ok: true, data: {source: {name: jira-kb, status: indexing}}}}
       - {step_name: probe-retriever, _: {passages: [{text: "MOCO-1", title: "MOCO-1"}]}}
       - {step_name: settle-wfspec-source, _: "{{ {'ok': True, 'data': {'source': {'name': 'jira-kb', 'status': 'ready'}}} }}"}
+      # The probe's passages are the summary's sample (§6.5.3).
+      - step_name: summarize-wfspec-source
+        _: "{{ {'ok': True, 'data': {'summary': {'text': 'Jira tickets of MOCO', 'topics': [], 'origin': 'generated'}}} if probe_passages[0]['text'] == 'MOCO-1' else 1 / 0 }}"
+      - step_name: store-wfspec-summary
+        _: "{{ {'ok': True, 'data': {'source': {'name': 'jira-kb', 'status': 'ready', 'summary': new_summary}}} }}"
+      - {step_name: index-wfspec-source, _: {ok: true, data: {indexed: [{name: jira-kb, scope: shared}]}}}
       - {step_name: register-row, _: "{{ 1 / 0 }}"}
     expect:
       assert:
         - "{{ ok == True and data['source']['status'] == 'ready' and data['probe_error'] is None }}"
+        - "{{ data['source']['summary']['text'] == 'Jira tickets of MOCO' }}"
 
   - id: a-failing-probe-leaves-the-source-failed
     input: {mode: register, agent_id: moco, config: {access: {}, knowledge: {}}, name: jira-kb, scope: shared, kind: wfspec, wfspec_name: source.jira-kb}
@@ -209,6 +235,7 @@ test_cases:
       - {step_name: register-wfspec-row, _: {ok: true, data: {source: {name: jira-kb}}}}
       - {step_name: probe-retriever, _: {passages: [], error: {code: auth, message: "token expired"}}}
       - {step_name: settle-wfspec-source, _: {ok: true, data: {source: {name: jira-kb, status: failed}}}}
+      - {step_name: summarize-wfspec-source, _: "{{ 1 / 0 }}"}
     expect:
       assert:
         - "{{ ok == True and data['source']['status'] == 'failed' and data['probe_error'] == 'token expired' }}"
@@ -327,3 +354,167 @@ test_cases:
       assert:
         - "{{ ok == False and error['code'] == 'invalid_input' }}"
 
+  # ── select (F86, §6.5.3): the description index picks the sources ───────
+  - id: a-catalog-no-larger-than-select-top-k-is-returned-whole-without-a-query
+    input: {mode: select, config: *config, query: "pods?"}
+    mocks:
+      - {step_name: list-sources, _: *rows}
+      - {step_name: search-index, _: "{{ 1 / 0 }}"}
+    expect:
+      output:
+        - ok: true
+        - data: {sources: [k8s-runbooks, moco-docs], scores: {}, selected_by: all, index_error: null}
+
+  - id: index-hits-are-narrowed-to-the-catalog-and-capped
+    input: {mode: select, config: *config_many, query: "pods?"}
+    mocks:
+      - {step_name: list-sources, _: *rows}
+      - step_name: search-index
+        _:
+          ok: true
+          data:
+            hits:
+              - {name: hr-policies, scope: private, score: 0.95}
+              - {name: k8s-runbooks, scope: shared, score: 0.83}
+              - {name: my-notes, scope: private, score: 0.7}
+              - {name: moco-docs, scope: shared, score: 0.41}
+    expect:
+      output:
+        - ok: true
+      assert:
+        - "{{ data['sources'] == ['k8s-runbooks', 'my-notes'] and data['selected_by'] == 'index' }}"
+        - "{{ data['scores'] == {'k8s-runbooks': 0.83, 'my-notes': 0.7} }}"
+
+  - id: select-min-score-drops-weak-hits
+    input: {mode: select, config: *config_min_score, query: "pods?"}
+    mocks:
+      - {step_name: list-sources, _: *rows}
+      - {step_name: search-index, _: {ok: true, data: {hits: [{name: k8s-runbooks, scope: shared, score: 0.83}, {name: moco-docs, scope: shared, score: 0.41}]}}}
+    expect:
+      assert:
+        - "{{ data['sources'] == ['k8s-runbooks'] }}"
+
+  - id: a-failing-index-falls-back-to-the-whole-catalog
+    input: {mode: select, config: *config_many, query: "pods?"}
+    mocks:
+      - {step_name: list-sources, _: *rows}
+      - {step_name: search-index, _: {ok: false, data: {hits: []}, error: {code: search_failed, message: "no table", retryable: true}}}
+    expect:
+      output:
+        - ok: true
+      assert:
+        - "{{ data['selected_by'] == 'fallback' and data['sources'] == ['hr-policies', 'k8s-runbooks', 'moco-docs', 'my-notes'] }}"
+        - "{{ data['index_error']['code'] == 'search_failed' }}"
+
+  - id: an-empty-index-falls-back-too
+    input: {mode: select, config: *config_many, query: "pods?"}
+    mocks:
+      - {step_name: list-sources, _: *rows}
+      - {step_name: search-index, _: {ok: true, data: {hits: []}}}
+    expect:
+      assert:
+        - "{{ data['selected_by'] == 'fallback' and len(data['sources']) == 4 }}"
+
+  - id: a-catalog-handed-in-is-not-read-again
+    input: {mode: select, config: *config_many, query: "pods?", catalog: [{name: a, scope: shared}, {name: b, scope: shared}, {name: c, scope: shared}]}
+    mocks:
+      - {step_name: list-sources, _: "{{ 1 / 0 }}"}
+      - {step_name: search-index, _: {ok: true, data: {hits: [{name: c, scope: shared, score: 0.9}]}}}
+    expect:
+      assert:
+        - "{{ data['sources'] == ['c'] and data['selected_by'] == 'index' }}"
+
+  - id: retrieve-with-select-searches-only-the-selected-sources
+    input: {mode: retrieve, config: *config_many, sources: [], select: true, query: "pods?", budget_sec: 30}
+    mocks:
+      - {step_name: list-sources, _: *rows}
+      - {step_name: search-index, _: {ok: true, data: {hits: [{name: k8s-runbooks, scope: shared, score: 0.83}]}}}
+      - step_name: query-source
+        _: "{{ {'passages': [{'text': 'kubectl', 'title': 'k', 'url': None, 'score': 0.5}]} if src['name'] == 'k8s-runbooks' else 1 / 0 }}"
+    expect:
+      assert:
+        - "{{ data['searched'] == ['k8s-runbooks'] and data['failed'] == [] and data['passages'][0]['source'] == 'k8s-runbooks' }}"
+        - "{{ data['selection']['selected_by'] == 'index' }}"
+
+  - id: retrieve-with-explicit-sources-ignores-select
+    input: {mode: retrieve, config: *config_many, sources: [moco-docs], select: true, query: "q", budget_sec: 30}
+    mocks:
+      - {step_name: list-sources, _: *rows}
+      - {step_name: search-index, _: "{{ 1 / 0 }}"}
+      - {step_name: query-source, _: *passages}
+    expect:
+      assert:
+        - "{{ data['searched'] == ['moco-docs'] and data['selection'] is None }}"
+
+  # ── set_summary / sync_index (F86, §6.5.3) ──────────────────────────────
+  - id: an-admin-summary-is-stored-locked-and-indexed
+    input: {mode: set_summary, config: *config, name: moco-docs, summary: {text: "  Moco authoring guide  ", topics: [Wfspec]}}
+    mocks:
+      - {step_name: read-for-summary, _: *ready_row}
+      - step_name: patch-summary
+        _: "{{ {'ok': True, 'data': {'source': dict(sum_row, **sum_patch)}} if sum_patch['summary']['text'] == 'Moco authoring guide' and sum_patch['summary']['origin'] == 'admin' and sum_patch['summary']['topics'] == ['wfspec'] and sum_patch['summary_locked'] is True else 1 / 0 }}"
+      - {step_name: regenerate-summary, _: "{{ 1 / 0 }}"}
+      - {step_name: index-summary, _: {ok: true, data: {indexed: [{name: moco-docs, scope: shared}]}}}
+    expect:
+      output:
+        - ok: true
+      assert:
+        - "{{ data['source']['summary_locked'] == True and data['indexed'] == True }}"
+
+  - id: unlocking-regenerates-the-summary
+    input: {mode: set_summary, config: *config, name: moco-docs, summary: null, locked: false}
+    mocks:
+      - {step_name: read-for-summary, _: *ready_row}
+      - step_name: patch-summary
+        _: "{{ {'ok': True, 'data': {'source': dict(sum_row, summary_locked=False)}} if sum_patch == {'summary_locked': False} else 1 / 0 }}"
+      - {step_name: regenerate-summary, _: {ok: true, data: {summary: {text: "fresh", topics: [], origin: generated}}}}
+      - step_name: store-regenerated-summary
+        _: "{{ {'ok': True, 'data': {'source': dict(sum_row, summary=new_summary)}} }}"
+      - {step_name: index-summary, _: {ok: true, data: {indexed: [{name: moco-docs, scope: shared}]}}}
+    expect:
+      assert:
+        - "{{ ok == True and data['source']['summary']['text'] == 'fresh' and data['source']['summary_locked'] == False }}"
+
+  - id: an-empty-admin-summary-is-invalid-input
+    input: {mode: set_summary, config: *config, name: moco-docs, summary: {text: "  "}}
+    mocks:
+      - {step_name: read-for-summary, _: *ready_row}
+      - {step_name: patch-summary, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'invalid_input' }}"
+
+  - id: a-refused-summary-patch-indexes-nothing
+    input: {mode: set_summary, config: *config, name: moco-docs, description: "new words"}
+    mocks:
+      - {step_name: read-for-summary, _: *ready_row}
+      - {step_name: patch-summary, _: {ok: false, data: null, error: {code: forbidden, message: "not an admin", retryable: false}}}
+      - {step_name: index-summary, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == False and error['code'] == 'forbidden' }}"
+
+  - id: sync-index-summarizes-the-missing-ones-then-upserts-the-catalog
+    input: {mode: sync_index, config: *config, regenerate_missing: true, limit: 1}
+    mocks:
+      - {step_name: list-sources, _: *rows}
+      - {step_name: summarize-row, _: "{{ {'ok': True, 'data': {'summary': {'text': 'about ' + sync_row['name']}}} }}"}
+      - {step_name: store-row-summary, _: {ok: true, data: {source: {}}}}
+      - step_name: upsert-catalog
+        _: "{{ {'ok': True, 'data': {'indexed': [{'name': r['name'], 'scope': r['scope']} for r in catalog_rows], 'skipped': [], 'table_name': 'kbd_x'}} if [r.get('summary', {}).get('text') for r in catalog_rows] == ['about k8s-runbooks', None] else 1 / 0 }}"
+    expect:
+      output:
+        - ok: true
+      assert:
+        - "{{ data['summarized'] == [{'name': 'k8s-runbooks', 'scope': 'shared'}] and data['errors'] == [] }}"
+        - "{{ len(data['indexed']) == 2 and data['table_name'] == 'kbd_x' }}"
+
+  - id: sync-index-without-regenerate-only-upserts
+    input: {mode: sync_index, config: *config}
+    mocks:
+      - {step_name: list-sources, _: *rows}
+      - {step_name: summarize-row, _: "{{ 1 / 0 }}"}
+      - {step_name: upsert-catalog, _: {ok: true, data: {indexed: [], skipped: [{name: moco-docs, scope: shared}], table_name: kbd_x}}}
+    expect:
+      assert:
+        - "{{ ok == True and data['summarized'] == [] and data['skipped'] == [{'name': 'moco-docs', 'scope': 'shared'}] }}"

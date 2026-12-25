@@ -255,6 +255,46 @@ export interface KnowledgeSource {
   refresh_failed_at?: string | null;
   /** Scheduled refresh interval (shared sources; the hourly knowledge-refresh job). */
   refresh_every_hours?: number | null;
+  /**
+   * The source's high-level description (harness 0.22+, design §6.5.3): generated from a
+   * sample of its passages once it is indexed, or written by an admin. Together with the
+   * description and keywords it is what the description index searches to pick the
+   * sources a question should search.
+   */
+  summary?: SourceSummary | null;
+  /** An admin's summary is kept: re-indexing does not regenerate it. */
+  summary_locked?: boolean | null;
+}
+
+export interface SourceSummary {
+  text: string;
+  topics?: string[];
+  generated_at?: string | null;
+  model?: string | null;
+  origin?: 'generated' | 'admin';
+}
+
+/** set_source_summary: an admin's own summary (locked), or null + locked false to regenerate. */
+export interface SetSourceSummaryRequest {
+  summary?: { text: string; topics?: string[] } | null;
+  locked?: boolean;
+  description?: string;
+  keywords?: string[];
+}
+
+export interface SetSourceSummaryResult {
+  source: KnowledgeSourceDetail;
+  indexed: boolean;
+}
+
+/** sync_source_index: what the description index rebuild did. */
+export interface SyncSourceIndexResult {
+  indexed: { name: string; scope: SourceScope }[];
+  /** Shared sources a non-admin cannot index. */
+  skipped: { name: string; scope: SourceScope }[];
+  summarized: { name: string; scope: SourceScope }[];
+  errors: { name: string; scope: SourceScope; error: unknown }[];
+  table_name: string | null;
 }
 
 /** get_source: the full row, including what it was indexed from. */

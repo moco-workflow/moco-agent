@@ -20,7 +20,10 @@
 #   row      {schema_version: 1, name, kind, description, keywords, scope, status,
 #             table_name, embed_model_info, refresh: {sources, every_hours?},
 #             node_count, indexed_at, error, refreshing: {table_name, started_at}?,
-#             refresh_error?, refresh_failed_at?, created_at, updated_at, updated_by}
+#             refresh_error?, refresh_failed_at?, created_at, updated_at, updated_by,
+#             summary: {text, topics, generated_at, model, origin}?, summary_locked?}
+#   (summary / summary_locked are optional and read as absent on older rows: no
+#   schema_version bump, so a reader one version behind still lists the row)
 #
 # LIFECYCLE (row state machine; an illegal transition is ok: false, invalid_state):
 #   register → indexing ──→ ready | failed
@@ -28,7 +31,8 @@
 #   ready | failed → deleting ──→ removed (the row is deleted)
 #
 # PATCH changes fields WITHOUT a transition, on a `ready` or `failed` row: the
-# refresh settings, and the shadow-table refresh of a serving source (§6.5.2, knowledge
+# refresh settings, the source summary (knowledge-indexer, knowledge set_summary:
+# the description the hierarchical index embeds, §6.5.3), and the shadow-table refresh of a serving source (§6.5.2, knowledge
 # refresh). Those two touch `refreshing` / `table_name`, so they need `ready`, and
 # table_name may only move to the row's own pair (kb_<x> ⇄ kbr_<x>). `if_refreshing`
 # is the refresh's compare-and-set: the patch applies only while the row is still
@@ -71,7 +75,7 @@ context:
   patchable: [node_count, indexed_at, error, embed_model_info, description, keywords, refresh]
   # patch mode (no transition): the refresh settings and the shadow-table swap.
   patch_fields: [description, keywords, refresh, refreshing, refresh_error, refresh_failed_at,
-                 table_name, node_count, indexed_at]
+                 table_name, node_count, indexed_at, summary, summary_locked]
   serving_fields: [refreshing, table_name]
   patch_from: [ready, failed]
   ok: false

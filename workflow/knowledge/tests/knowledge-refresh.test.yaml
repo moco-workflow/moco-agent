@@ -5,6 +5,8 @@ test_type: integration-test
 # first and bounded; each refreshed through the first agent whose config lists it; a
 # source no agent lists is skipped; nothing due resolves no agent. The registry list,
 # the agent list, the config resolves and the refresh calls are mocked by task name.
+# The refresh cases turn the description sync off (sync_descriptions: false); the
+# sync cases (F86, §6.5.3) mock `sync-agent-index`.
 
 wfspec:
   name: knowledge-refresh
@@ -17,7 +19,7 @@ test_data:
 
 test_cases:
   - id: due-sources-are-refreshed-through-an-agent-that-lists-them
-    input: {}
+    input: {sync_descriptions: false}
     mocks:
       - step_name: list-shared-sources
         _: >-
@@ -39,10 +41,10 @@ test_cases:
     expect:
       output:
         - ok: true
-        - data: {due: [moco-docs], started: [{name: moco-docs, agent_id: moco-assistant, table_name: kbr_moco_docs}], skipped: [], errors: []}
+        - data: {due: [moco-docs], started: [{name: moco-docs, agent_id: moco-assistant, table_name: kbr_moco_docs}], skipped: [], errors: [], synced: []}
 
   - id: nothing-due-resolves-no-agent
-    input: {}
+    input: {sync_descriptions: false}
     mocks:
       - step_name: list-shared-sources
         _: "{{ {'ok': True, 'data': {'sources': [{'name': 'moco-docs', 'status': 'ready', 'kind': 'pgvector', 'refresh': {'sources': [{'kind': 'site'}], 'every_hours': 24}, 'indexed_at': now().isoformat()}]}} }}"
@@ -52,10 +54,10 @@ test_cases:
     expect:
       output:
         - ok: true
-        - data: {due: [], started: [], skipped: [], errors: []}
+        - data: {due: [], started: [], skipped: [], errors: [], synced: []}
 
   - id: oldest-first-and-bounded-and-a-source-nobody-lists-is-skipped
-    input: {max_sources: 2}
+    input: {max_sources: 2, sync_descriptions: false}
     mocks:
       - step_name: list-shared-sources
         _:
@@ -70,10 +72,10 @@ test_cases:
       - {step_name: refresh-source, _: {ok: true, data: {table_name: kbr_moco_docs}}}
     expect:
       output:
-        - data: {due: [orphan, moco-docs], started: [{name: moco-docs, agent_id: moco-assistant, table_name: kbr_moco_docs}], skipped: [{name: orphan, reason: unused}], errors: []}
+        - data: {due: [orphan, moco-docs], started: [{name: moco-docs, agent_id: moco-assistant, table_name: kbr_moco_docs}], skipped: [{name: orphan, reason: unused}], errors: [], synced: []}
 
   - id: a-refused-refresh-is-an-error-entry-not-a-raise
-    input: {}
+    input: {sync_descriptions: false}
     mocks:
       - step_name: list-shared-sources
         _: {ok: true, data: {sources: [{name: moco-docs, status: ready, kind: pgvector, refresh: {sources: [{kind: site}], every_hours: 1}}]}}
@@ -83,4 +85,39 @@ test_cases:
     expect:
       output:
         - ok: true
-        - data: {due: [moco-docs], started: [], skipped: [], errors: [{name: moco-docs, error: {code: forbidden, message: "not admin", retryable: false}}]}
+        - data: {due: [moco-docs], started: [], skipped: [], errors: [{name: moco-docs, error: {code: forbidden, message: "not admin", retryable: false}}], synced: []}
+
+  # ── descriptions (F86, §6.5.3): one sync_index per agent with sources ───
+  - id: every-run-syncs-each-agent-that-lists-sources
+    input: {max_summaries: 1}
+    mocks:
+      - step_name: list-shared-sources
+        _: {ok: true, data: {sources: [{name: moco-docs, status: ready, kind: pgvector, refresh: {sources: [{kind: site}]}, indexed_at: "2026-01-01T00:00:00"}]}}
+      - {step_name: list-agents, _: {ok: true, data: {agents: [{agent_id: moco-assistant}, {agent_id: ops-assistant}, {agent_id: skeleton}]}}}
+      - step_name: resolve-agent-config
+        _: "{{ {'ok': True, 'data': {'config': {'knowledge': {'sources': [] if refresh_aid == 'ops-assistant' else ['moco-docs'], 'allow_user_sources': True}, 'access': {}}}} }}"
+      - {step_name: refresh-source, _: "{{ 1 / 0 }}"}
+      - step_name: sync-agent-index
+        _: "{{ {'ok': True, 'data': {'indexed': [{'name': 'moco-docs', 'scope': 'shared'}], 'summarized': [{'name': 'moco-docs', 'scope': 'shared'}] if sync_aid == 'moco-assistant' else [], 'table_name': 'kbd_x'}} }}"
+    expect:
+      output:
+        - ok: true
+        - data:
+            due: []
+            started: []
+            skipped: []
+            errors: []
+            synced:
+              - {agent_id: moco-assistant, ok: true, indexed: 1, summarized: [moco-docs], table_name: kbd_x, error: null}
+              - {agent_id: skeleton, ok: true, indexed: 1, summarized: [], table_name: kbd_x, error: null}
+
+  - id: a-failing-sync-is-an-entry-not-a-raise
+    input: {}
+    mocks:
+      - {step_name: list-shared-sources, _: {ok: true, data: {sources: []}}}
+      - {step_name: list-agents, _: {ok: true, data: {agents: [{agent_id: moco-assistant}]}}}
+      - {step_name: resolve-agent-config, _: {ok: true, data: {config: {knowledge: {sources: [moco-docs]}, access: {}}}}}
+      - {step_name: sync-agent-index, _: "{{ 1 / 0 }}"}
+    expect:
+      assert:
+        - "{{ ok == True and data['synced'][0]['ok'] == False and data['synced'][0]['error']['code'] == 'sync_failed' }}"

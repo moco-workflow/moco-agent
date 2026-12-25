@@ -54,9 +54,14 @@ Owns no storage.
    it (`only_profile`); `router.decision: false` → `default_profile`.
 4. **Classify**: one `decide(qset.route, fallback: llm)` call; both backends down →
    `default_profile`.
-5. **Interpret** (§6.7.3 step 3): route (if available, else default); sources
-   (`nouls[source_i] ≥ source_min_p`); a profile requiring sources with none above threshold →
-   default; clarify rule; tags = tokens(message) ∩ `tag_vocabulary`; signals from nouls.
+5. **Interpret** (§6.7.3 step 3): route (if available, else default); clarify rule; tags =
+   tokens(message) ∩ `tag_vocabulary`; signals from nouls. Sources are no longer nouls (F86).
+5b. **Sources** (§6.7.3 step 5, F86, 2026-12-20): for a route to a profile that requires
+   sources (fast paths included), `knowledge select` over the catalog with the rewritten query:
+   the description index picks them (design §6.5.3). Task `select-sources`, inline, after the
+   rewrite; a custom router's sources (narrowed to the catalog) skip it. None → default.
+   `trace.source_scores` holds the vector scores, `trace.selected_by` all / index / fallback /
+   custom / error.
 6. **Conditional rewrite**: only if `needs_context ≥ threshold` AND `profile.needs_rewrite`;
    `llm-invoke(utility, prompt.rewrite)`, 15s × 1; failure → original.
 7. **Clarify text**: always templated from the top-2 route probabilities and their
@@ -107,17 +112,17 @@ timeout for an activity's retry policy?".
   "the second one", a leading "and") as needing context; 8/8 on the probe set. Cost: a
   self-contained question saying "that" pays one unneeded rewrite (~1 s). Design goal 4 holds
   for messages without such words.
-- **Top-1 source fallback.** A sources profile with no source ≥ `source_min_p` takes the top-1
-  source asked about (live: the right source scored 0.47 for a follow-up). Defaults
-  `decisions.route.*` are provisional until plan-18.
-- **Source nouls separate weakly on local Laya** (live `decide(qset.route)`, 2026-10-06): for
+- **Top-1 source fallback** (superseded by F86): a sources profile with no source ≥
+  `source_min_p` took the top-1 source asked about. Defaults `decisions.route.*` are
+  provisional until plan-18.
+- **Source nouls separate weakly on local Laya** (why F86 replaced them) (live `decide(qset.route)`, 2026-10-06): for
   "how do I configure the retry policy for a moco activity?", moco-docs 0.58 vs k8s-runbooks 0.49,
   while the route was clear (`rag`, p 0.74). `source_min_p` must come from the decision model
   evaluation, not a guess; until then prefer the top-1 source when none clears the threshold.
 
 - **Question cap** (design §7.3, M1: ~240 ms per question). `qset.route` asks at most 10
   questions (~3 s): its fixed questions (route + up to 5 others) first, then source nouls in
-  the remaining slots. With more sources than slots, the router pre-filters them by keyword
+  the remaining slots (only when offered: the harness router stopped offering them, F86). With more sources than slots, the router pre-filters them by keyword
   overlap with the message (catalog `keywords`, description), so it is never split into two
   calls (open question 1, answered for hosted TypeSafe).
 - Positional keys make source ordering matter; keep catalog order stable (sort by name).

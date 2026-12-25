@@ -25,6 +25,8 @@ transition), `source.pgvector`, `knowledge` (catalog, retrieve, register, reinde
 | `knowledge-indexer.yaml` | `index {source}`, `refresh: true` | detached; drives `indexing → ready/failed`, or builds and swaps the shadow table of a `ready` source |
 | `knowledge-index-run.yaml` | — | indexes a heterogeneous source list into one table |
 | `sitemap-probe.yaml` | — | used by `agent-admin check_sitemap` |
+| `source-index.yaml` | `upsert`, `delete`, `search` | the description index (step 9): `kbd_<model>` tables, one document per source |
+| `source-summarize.yaml` | — | a source's generated summary (step 9); pure |
 | `source.example.yaml` (tests only) | retriever contract | conformance fixture for `kind: wfspec` |
 
 ## 3. Dependencies
@@ -83,6 +85,23 @@ transition), `source.pgvector`, `knowledge` (catalog, retrieve, register, reinde
    `refresh.every_hours`; `register` takes it too. agent-admin `refresh_source`,
    `set_source_refresh`.
 
+9. **Hierarchical retrieval** (F86, design §6.5.3) — **built** (2026-12-20). Two levels:
+   the description index (`source-index`: one document per source, holding the name,
+   description, keywords and summary, in `kbd_<embedding-model checksum>`), then the chosen
+   sources' chunks.
+   - `source-summarize` writes a source's `summary` from a sample of its passages
+     (`prompt.knowledge.summarize`, utility role). `knowledge-indexer` runs it after ready
+     and after a refresh swap, unless the row is `summary_locked`, and upserts the document.
+     Register of a kind wfspec source uses its probe's passages.
+   - `knowledge select` picks at most `select_top_k` sources (`all` / `index` /
+     `fallback`).
+   - `retrieve select: true` is what `knowledge_search` calls.
+   - `set_summary` (admin summary, locked; or regenerate) and `sync_index` (rebuild and
+     backfill) are the admin modes. `delete` removes the document; `knowledge-refresh`
+     syncs each agent hourly.
+   - agent-admin `set_source_summary`, `sync_source_index`; UI Knowledge: the summary per
+     source, edit/lock/regenerate, "Rebuild description index".
+
 ## 6. Tests
 
 `workflow/tests/` (flat). **Done**: `source-registry.test.yaml` (15: every legal and illegal
@@ -101,6 +120,14 @@ listed by `catalog`, and `retrieve` returned 4 numbered passages from it.
 - `catalog`: non-ready sources hidden; user private sources only with `allow_user_sources`.
 - Port the old `knowledge-indexer`, `knowledge-index-run`, `sitemap-probe` tests.
 - Conformance kit for the retriever contract (plan-03).
+
+**Step 9 (F86)**: `source-index.test.yaml` (11: document ids and metadata, the per-model
+table, skipped shared rows without write access, failing index/search as ok: false, the
+best chunk per source, private documents only with include_private), `source-summarize.test.yaml`
+(5), `knowledge.test.yaml` (+15: select all/index/min score/fallback/catalog handed in,
+retrieve with select, set_summary lock/regenerate/invalid/refused, sync_index, the
+document removed on delete, the wfspec summary), `knowledge-indexer.test.yaml` (+4),
+`knowledge-refresh.test.yaml` (+2), `prompt.knowledge.summarize.test.yaml` (2).
 
 ## 7. Phase split
 
@@ -139,6 +166,13 @@ listed by `catalog`, and `retrieve` returned 4 numbered passages from it.
   indexer needs no special write path.
 - The dev skeleton agent names its developer as admin and allows `moco-docs`, so shared sources
   can be registered on the dev stage (agents/skeleton, never published beyond dev).
+
+- **Description index (F86)**: a document is only as current as its last upsert. The indexer,
+  `set_summary` and the hourly sync keep shared documents current. A user's private
+  documents reach another embedding model's table only through their own `sync_index`. With
+  the defaults (`select_top_k` 3) an agent with ≤ 3 sources never queries the index.
+  `select_min_score` is null until a measurement says what a good cut-off is for the
+  deployed embedding model.
 
 ## 9. Done when
 

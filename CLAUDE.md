@@ -93,6 +93,11 @@ is at the top of `docs/plan/plan-00-overview.md`; per phase:
   `capability-request`, `evolve.request`, `catalog-watch` (daily). **G6** (evolve 0.2.1): eval kinds
   `tool` / `build`, ladder cases; docs answers cite via `knowledge_search` pinned in `moco-solve`
   (eval 10/10, 2026-12-10). UI: Activity → Requests. Next: G3 (F74) → G5 (autonomy).
+- **Hierarchical knowledge retrieval (agent-harness 0.22.0, knowledge 0.12.1, 2026-12-20, F86)**: each
+  source gets a generated (or admin-locked) summary, and one description document per source sits in
+  `source-index` (`kbd_<embedding-model checksum>`). `knowledge select` searches it before any
+  source's chunks; the router (every sources route) and `knowledge_search` use it, and System One no
+  longer scores sources (`source_min_p` removed). Design §6.5.3. Verified live on the dev stage (2026-12-20).
 - **Open findings** (plan-00 §6): F63 (decision model tuning), F64,
   F75 (narrowed), F78, F79. F47 (one dev worker's concurrency) and F46
   (local decision model latency) are Low: dev-machine limits, solved by more worker instances or a
@@ -113,7 +118,7 @@ implementation plans and ledgers (design, build order, findings, per-module plan
 | `docs/plan/design.md` | The design (draft v4.3): Part I harness, Part II reference agent, Part III delivery. The "Changes from …" sections at the top summarise v4.3 (measurements), v4.2 (DSL v2) and v4.1 (phase 0) | **Source of truth** for behaviour and contracts |
 | `docs/plan/plan-00-overview.md` | Build order, phase cross-walk, shared conventions, **review findings F1–F80** (with status; F35–F41 from phase 0, F42–F43 from the DSL v2 migration, F44–F47 from plans 05, 09, 14 and 18, F48 namespace admins, F49–F53 from phase 2, F54–F65 from phase 3, F66–F70 since, F71–F77 from the phase-4 design, F78–F79 from phase 4a, F80 the platform toolset), simplifications S1–S14 | Source of truth for build order and open findings |
 | `docs/plan/plan-00a-walking-skeleton.md` | Phase 0: walking skeleton + measurements | Where work starts |
-| `docs/plan/plan-01` … `docs/plan/plan-20` | One implementation plan per top-level module, numbered in build (dependency) order. `plan-15` is only a pointer (telemetry was folded into `plan-14`); `plan-19` is phase 4, self-evolution; `plan-20` the personal assistant (generic agent, design §6.17.7) | Per-module roadmap |
+| `docs/plan/plan-01` … `docs/plan/plan-21` | One implementation plan per top-level module, numbered in build (dependency) order. `plan-15` is only a pointer (telemetry was folded into `plan-14`); `plan-19` is phase 4, self-evolution; `plan-20` the personal assistant (generic agent, design §6.17.7); `plan-21` A2A inbound (proposed) | Per-module roadmap |
 | `docs/agent-permission.md` | Reader's guide to roles and permissions (denied / guest / user / admin, namespace admins), summarising design §6.13 | Summary only: design.md wins |
 | `docs/agent-tools.md` | Reader's guide to tools: what ships, how a turn uses them, how to enable and control them, summarising design §6.9 | Summary only: design.md wins |
 | `docs/proposal-namespace-admin.md` | The proposal behind F48 (namespace admins as agent admins) | Historical: the decision is in design §6.13 |
@@ -261,7 +266,8 @@ raise it, don't just code it.
   at deploy) upserts one per job, running as the installing admin, and keeps an admin's
   pause/resume across redeploys. Operate them with the moco UI (Schedules) or `moco schedule`;
   there is no harness scheduler entity. Schedules live in Temporal: a reset Temporal dev
-  server loses them, so re-run `agent-schedules install` after one. `llama_index.embed` returns
+  server loses them, so re-run `agent-schedules install` after one (`scripts/dev-stage.sh
+  schedules [install|status]`). `llama_index.embed` returns
   vectors for arbitrary text (stateless, ≤ 500 per call, premium); use it to retrieve, cluster and
   pre-filter, never to decide (design §6.17.5). `builtin.state.set_state` has compare-and-set (P15, resolved):
   `expected_version` from `get_state_with_ts`'s `version` (0 = create only); a mismatch is an

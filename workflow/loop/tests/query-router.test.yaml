@@ -1,8 +1,9 @@
 test_type: integration-test
 
 # query-router (plan-09 steps 1, 3-7, 9; design §6.7.3). decide is mocked whole by
-# task name (`classify-message`, it returns decide's envelope), and the rewrite by
-# `rewrite-query` (llm-invoke's envelope). A sentinel mock (1 / 0) proves a step did
+# task name (`classify-message`, it returns decide's envelope), the rewrite by
+# `rewrite-query` (llm-invoke's envelope) and source selection by `select-sources`
+# (knowledge select's envelope, F86). A sentinel mock (1 / 0) proves a step did
 # NOT run: had it run, the case would fail.
 
 wfspec:
@@ -17,7 +18,7 @@ test_data:
     - {name: moco-docs, description: "Moco docs"}
   config: &config
     router: {default_profile: chat, slash: {/rag: rag, /claude: claude}}
-    decisions: {route: {source_min_p: 0.55, clarify_min_score: 1.5, min_confidence: 0.5, rewrite_min_p: 0.5}}
+    decisions: {route: {clarify_min_score: 1.5, min_confidence: 0.5, rewrite_min_p: 0.5}}
     models: {}
     memory: {long_term: {enabled: false}}
   rag_decision: &rag_decision
@@ -29,6 +30,8 @@ test_data:
       confidence: {route: 0.8}
       probabilities: {route: {chat: 0.2, rag: 0.8}}
       decided_by: system_one
+  # knowledge select's envelope (F86: the description index picks the sources).
+  select_docs: &select_docs {ok: true, data: {sources: [moco-docs], scores: {moco-docs: 0.82}, selected_by: index}}
   sentinel: &sentinel "{{ 1 / 0 }}"
 
 test_cases:
@@ -47,6 +50,7 @@ test_cases:
   - id: an-empty-message-goes-to-the-default-profile
     input: {message: "  ", available: *available, catalog: *catalog, config: *config}
     mocks:
+      - {step_name: select-sources, _: *sentinel}
       - {step_name: classify-message, _: *sentinel}
     expect:
       output:
@@ -56,12 +60,14 @@ test_cases:
   - id: a-slash-command-picks-its-profile-and-strips-the-command
     input: {message: "/rag how do retries work?", available: *available, catalog: *catalog, config: *config}
     mocks:
+      - {step_name: select-sources, _: *select_docs}
       - {step_name: classify-message, _: *sentinel}
     expect:
       output:
         - route: rag
         - rewritten_query: "how do retries work?"
         - decided_by: fast_path
+        - sources: [moco-docs]
 
   - id: a-slash-command-for-an-unavailable-profile-is-classified-normally
     input: {message: "/claude write me a poem", available: *available, catalog: *catalog, config: *config}
@@ -95,6 +101,7 @@ test_cases:
   - id: a-self-contained-question-is-routed-with-no-chat-model-call
     input: {message: "how do retries work?", available: *available, catalog: *catalog, config: *config}
     mocks:
+      - {step_name: select-sources, _: *select_docs}
       - {step_name: classify-message, _: *rag_decision}
       - {step_name: rewrite-query, _: *sentinel}
     expect:
@@ -105,10 +112,13 @@ test_cases:
         - decided_by: system_one
         - rewritten_query: "how do retries work?"
         - clarify: null
+      assert:
+        - "{{ trace['selected_by'] == 'index' and trace['source_scores'] == {'moco-docs': 0.82} }}"
 
   - id: a-follow-up-that-needs-context-is-rewritten-once
     input: {message: "and how do I set that?", router_view: [{role: user, content: "how do retries work?"}], available: *available, catalog: *catalog, config: *config}
     mocks:
+      - {step_name: select-sources, _: *select_docs}
       - step_name: classify-message
         _: {ok: true, data: {choices: {route: rag}, nouls: {moco-docs: 0.9, needs_context: 0.85}, scores: {ambiguity: 0.1}, confidence: {route: 0.9}, probabilities: {route: {chat: 0.1, rag: 0.9}}, decided_by: system_one}}
       - {step_name: rewrite-query, _: {ok: true, data: {parsed: {rewritten_query: "how do I set a moco retry policy?"}}}}
@@ -121,6 +131,7 @@ test_cases:
   - id: a-failed-rewrite-keeps-the-original
     input: {message: "and that?", router_view: [{role: user, content: "x"}], available: *available, catalog: *catalog, config: *config}
     mocks:
+      - {step_name: select-sources, _: *select_docs}
       - step_name: classify-message
         _: {ok: true, data: {choices: {route: rag}, nouls: {moco-docs: 0.9, needs_context: 0.9}, scores: {}, confidence: {route: 0.9}, probabilities: {}, decided_by: system_one}}
       - {step_name: rewrite-query, _: {ok: false, data: null, error: {code: timeout}}}
@@ -128,28 +139,88 @@ test_cases:
       output:
         - rewritten_query: "and that?"
 
-  - id: no-source-above-threshold-takes-the-top-one
+  # ── sources: knowledge select (F86) ─────────────────────────────────────
+  - id: the-description-index-picks-the-sources
     input: {message: "something about pods?", available: *available, catalog: *catalog, config: *config}
     mocks:
       - step_name: classify-message
-        _: {ok: true, data: {choices: {route: rag}, nouls: {moco-docs: 0.4, k8s-runbooks: 0.5}, scores: {}, confidence: {route: 0.7}, probabilities: {}, decided_by: system_one}}
+        _: {ok: true, data: {choices: {route: rag}, nouls: {}, scores: {}, confidence: {route: 0.7}, probabilities: {}, decided_by: system_one}}
+      - {step_name: select-sources, _: {ok: true, data: {sources: [k8s-runbooks], scores: {k8s-runbooks: 0.71}, selected_by: index}}}
     expect:
       output:
         - route: rag
         - sources: [k8s-runbooks]
+      assert:
+        - "{{ trace['selected_by'] == 'index' }}"
 
-  - id: a-sources-profile-with-no-source-asked-about-goes-to-the-default
+  - id: a-selected-name-outside-the-catalog-is-dropped
+    input: {message: "pods?", available: *available, catalog: *catalog, config: *config}
+    mocks:
+      - {step_name: classify-message, _: *rag_decision}
+      - {step_name: select-sources, _: {ok: true, data: {sources: [k8s-runbooks, ghost], scores: {}, selected_by: index}}}
+    expect:
+      output:
+        - sources: [k8s-runbooks]
+
+  - id: a-sources-profile-with-no-source-selected-goes-to-the-default
     input: {message: "q", available: *available, catalog: *catalog, config: *config}
     mocks:
       - {step_name: classify-message, _: {ok: true, data: {choices: {route: rag}, nouls: {}, scores: {}, confidence: {route: 0.7}, probabilities: {}, decided_by: system_one}}}
+      - {step_name: select-sources, _: {ok: true, data: {sources: [], scores: {}, selected_by: all}}}
     expect:
       output:
         - route: chat
         - sources: []
 
+  - id: an-empty-catalog-skips-selection-and-goes-to-the-default
+    input: {message: "how do retries work?", available: *available, catalog: [], config: *config}
+    mocks:
+      - {step_name: classify-message, _: *rag_decision}
+      - {step_name: select-sources, _: *sentinel}
+    expect:
+      output:
+        - route: chat
+        - sources: []
+
+  - id: a-failing-selection-goes-to-the-default
+    input: {message: "how do retries work?", available: *available, catalog: *catalog, config: *config}
+    mocks:
+      - {step_name: classify-message, _: *rag_decision}
+      - {step_name: select-sources, _: *sentinel}
+    expect:
+      output:
+        - route: chat
+        - sources: []
+      assert:
+        - "{{ trace['selected_by'] == 'error' }}"
+
+  - id: the-only-profile-still-gets-its-sources
+    input: {message: "how do retries work?", available: [{name: rag, route_description: "docs", requires: {sources: true}}], catalog: *catalog, config: *config}
+    mocks:
+      - {step_name: classify-message, _: *sentinel}
+      - {step_name: select-sources, _: *select_docs}
+    expect:
+      output:
+        - route: rag
+        - decided_by: only_profile
+        - sources: [moco-docs]
+
+  - id: selection-uses-the-rewritten-query
+    input: {message: "and its timeout?", router_view: [{role: user, content: "retries?"}], available: *available, catalog: *catalog, config: *config}
+    mocks:
+      - step_name: classify-message
+        _: {ok: true, data: {choices: {route: rag}, nouls: {needs_context: 0.9}, scores: {}, confidence: {route: 0.9}, probabilities: {}, decided_by: system_one}}
+      - {step_name: rewrite-query, _: {ok: true, data: {parsed: {rewritten_query: "what is the retry timeout?"}}}}
+      - step_name: select-sources
+        _: "{{ {'ok': True, 'data': {'sources': ['moco-docs'] if source_query == 'what is the retry timeout?' else ['k8s-runbooks'], 'scores': {}, 'selected_by': 'index'}} }}"
+    expect:
+      output:
+        - sources: [moco-docs]
+
   - id: an-ambiguous-low-confidence-message-asks-to-clarify
     input: {message: "retries?", available: *available, catalog: *catalog, config: *config}
     mocks:
+      - {step_name: select-sources, _: *sentinel}
       - step_name: classify-message
         _: {ok: true, data: {choices: {route: rag}, nouls: {moco-docs: 0.6}, scores: {ambiguity: 1.8}, confidence: {route: 0.45}, probabilities: {route: {chat: 0.55, rag: 0.45}}, decided_by: system_one}}
       - {step_name: rewrite-query, _: *sentinel}
@@ -162,6 +233,7 @@ test_cases:
   - id: ambiguous-but-confident-is-not-a-clarify
     input: {message: "retries?", available: *available, catalog: *catalog, config: *config}
     mocks:
+      - {step_name: select-sources, _: *select_docs}
       - step_name: classify-message
         _: {ok: true, data: {choices: {route: rag}, nouls: {moco-docs: 0.6}, scores: {ambiguity: 1.8}, confidence: {route: 0.8}, probabilities: {route: {chat: 0.2, rag: 0.8}}, decided_by: system_one}}
     expect:
@@ -225,6 +297,7 @@ test_cases:
   - id: both-backends-down-means-the-default-profile
     input: {message: "how do retries work?", available: *available, catalog: *catalog, config: *config}
     mocks:
+      - {step_name: select-sources, _: *sentinel}
       - {step_name: classify-message, _: {ok: false, data: null, error: {code: unavailable}}}
     expect:
       output:
@@ -234,6 +307,7 @@ test_cases:
   - id: tags-are-message-words-in-the-vocabulary
     input: {message: "Retry the Helm deploy", tag_vocabulary: [helm, retry, kafka], available: *available, catalog: *catalog, config: *config}
     mocks:
+      - {step_name: select-sources, _: *select_docs}
       - {step_name: classify-message, _: *rag_decision}
     expect:
       output:
@@ -250,6 +324,7 @@ test_cases:
   - id: a-deictic-follow-up-is-rewritten-even-when-the-noul-misses-it
     input: {message: "and what is its default timeout?", router_view: [{role: user, content: "retries?"}], available: *available, catalog: *catalog, config: *config}
     mocks:
+      - {step_name: select-sources, _: *select_docs}
       - step_name: classify-message
         _: {ok: true, data: {choices: {route: rag}, nouls: {moco-docs: 0.6, needs_context: 0.17}, scores: {}, confidence: {route: 0.8}, probabilities: {}, decided_by: system_one}}
       - {step_name: rewrite-query, _: {ok: true, data: {parsed: {rewritten_query: "what is the default timeout of an activity retry policy?"}}}}
@@ -262,6 +337,7 @@ test_cases:
   - id: without-history-a-deictic-word-is-not-a-follow-up
     input: {message: "what is that error about timeouts?", available: *available, catalog: *catalog, config: *config}
     mocks:
+      - {step_name: select-sources, _: *select_docs}
       - {step_name: classify-message, _: *rag_decision}
       - {step_name: rewrite-query, _: *sentinel}
     expect:
@@ -271,6 +347,7 @@ test_cases:
   - id: a-self-contained-question-with-history-is-not-rewritten
     input: {message: "what is a state machine checkpoint?", router_view: [{role: user, content: "hi"}], available: *available, catalog: *catalog, config: *config}
     mocks:
+      - {step_name: select-sources, _: *select_docs}
       - {step_name: classify-message, _: *rag_decision}
       - {step_name: rewrite-query, _: *sentinel}
     expect:
@@ -283,8 +360,9 @@ test_cases:
       message: "how do retries work?"
       available: *available
       catalog: *catalog
-      config: {router: {default_profile: chat, custom: router.house}, decisions: {route: {source_min_p: 0.55, clarify_min_score: 1.5, min_confidence: 0.5, rewrite_min_p: 0.5}}, models: {}}
+      config: {router: {default_profile: chat, custom: router.house}, decisions: {route: {clarify_min_score: 1.5, min_confidence: 0.5, rewrite_min_p: 0.5}}, models: {}}
     mocks:
+      - {step_name: select-sources, _: *sentinel}
       - {step_name: run-custom-router, _: {route: rag, confidence: 0.9, sources: [moco-docs, not-a-source], rewritten_query: "how do moco retries work?", decided_by: house-rules}}
       - {step_name: classify-message, _: *sentinel}
       - {step_name: rewrite-query, _: *sentinel}
@@ -301,7 +379,7 @@ test_cases:
       message: "x"
       available: *available
       catalog: *catalog
-      config: {router: {default_profile: chat, custom: router.house}, decisions: {route: {source_min_p: 0.55, clarify_min_score: 1.5, min_confidence: 0.5, rewrite_min_p: 0.5}}, models: {}}
+      config: {router: {default_profile: chat, custom: router.house}, decisions: {route: {clarify_min_score: 1.5, min_confidence: 0.5, rewrite_min_p: 0.5}}, models: {}}
     mocks:
       - {step_name: run-custom-router, _: {route: claude}}
       - {step_name: classify-message, _: *sentinel}
@@ -316,8 +394,9 @@ test_cases:
       message: "how do retries work?"
       available: *available
       catalog: *catalog
-      config: {router: {default_profile: chat, custom: router.house}, decisions: {route: {source_min_p: 0.55, clarify_min_score: 1.5, min_confidence: 0.5, rewrite_min_p: 0.5}}, models: {}}
+      config: {router: {default_profile: chat, custom: router.house}, decisions: {route: {clarify_min_score: 1.5, min_confidence: 0.5, rewrite_min_p: 0.5}}, models: {}}
     mocks:
+      - {step_name: select-sources, _: *select_docs}
       - {step_name: run-custom-router, _: *sentinel}
       - {step_name: classify-message, _: *rag_decision}
       - {step_name: rewrite-query, _: *sentinel}

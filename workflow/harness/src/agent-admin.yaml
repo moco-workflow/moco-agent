@@ -35,6 +35,7 @@
 #   knowledge  list_sources, get_source, register_source, reindex_source,
 #              delete_source, move_source (later), check_sitemap,
 #              refresh_source, set_source_refresh                       (phase 3)
+#              set_source_summary, sync_source_index                    (F86, §6.5.3)
 #
 # OLD-UI COMPATIBILITY (plan-16 step 8, one major version): the old agent's op names
 # (and its `operator` key) are mapped -- list_domains, get_domain, start_index,
@@ -71,6 +72,8 @@ context:
     set_source_refresh: knowledge
     delete_source: knowledge
     move_source: knowledge
+    set_source_summary: knowledge
+    sync_source_index: knowledge
     check_sitemap: knowledge
     list_tools: tools
     get_tool: tools
@@ -189,6 +192,10 @@ input:
   kind:
   wfspec_name:
   source_config: {}
+  # knowledge set_source_summary / sync_source_index (§6.5.3)
+  summary:
+  locked:
+  regenerate_missing: false
   kinds:
   text:
   tags:
@@ -274,6 +281,10 @@ main:
           kind: "{{ kind }}"
           wfspec_name: "{{ wfspec_name }}"
           source_config: "{{ source_config }}"
+          summary: "{{ summary }}"
+          locked: "{{ locked }}"
+          regenerate_missing: "{{ regenerate_missing }}"
+          limit: "{{ limit }}"
       output:
         set:
           - res: "{{ _ or {} }}"

@@ -8,16 +8,24 @@
 #   catalog   config                                        {sources: [{name,
 #                                                             description, keywords,
 #                                                             kind, scope, status}]}
+#   select    config, query, top_sources?, catalog?         {sources: [name], scores,
+#                                                             selected_by: all|index|
+#                                                             fallback, index_error}
 #   retrieve  config, sources, query, top_k_per_source?,    {passages: [{n, text,
-#             max_chunks?, budget_sec                         title, url, source,
+#             max_chunks?, budget_sec, select?                title, url, source,
 #                                                             score}], searched,
-#                                                             failed, dropped, empty}
+#                                                             failed, dropped, empty,
+#                                                             selection?}
 #   register  config, name, scope, description, keywords,   {source, indexer}
 #             index_sources, embed_model_info?, every_hours?
 #   reindex   config, name, scope                           {source, indexer}
 #   refresh   config, name, scope                           {source, indexer, table_name}
 #   set_refresh config, name, scope, every_hours            {source}
 #   delete    config, name, scope                           {removed: name}
+#   set_summary config, name, scope, summary?, locked?,     {source, indexed}
+#             description?, keywords?, resolved_refs?
+#   sync_index config, regenerate_missing?, limit?,         {indexed, skipped,
+#             resolved_refs?                                  summarized, errors}
 #
 # CATALOG: the `ready` sources the definition allows (config.knowledge.sources), plus
 # the user's private `ready` sources when config.knowledge.allow_user_sources. A
@@ -31,6 +39,18 @@
 # because scores from different tables and embedding models are not comparable
 # (§6.5.1); then numbered `n` from 1 (what answers cite) and clamped to max_chunks.
 # Screening the passages (guard screen_content) is the loop's job, not this one's.
+# With `select: true` and no `sources`, retrieve first runs SELECT (knowledge_search).
+#
+# SELECT (§6.5.3, hierarchical retrieval): which of the catalog's sources a query
+# should search. The upper level is source-index, one document per source (name,
+# description, keywords, summary, topics); the lower level is each source's own
+# table. A catalog of at most top_sources (config.knowledge.select_top_k) sources is
+# returned whole (`all`, no query); otherwise source-index search, its hits narrowed
+# to the catalog (same name AND scope, so the shadowing rule holds), at or above
+# knowledge.select_min_score when set, best first, at most top_sources (`index`). An
+# index that fails or finds nothing gives the whole catalog (`fallback`), which is
+# what retrieval did before the index existed. `catalog` may be passed by a caller
+# that already holds it (the router); retrieve re-checks every source anyway.
 #
 # MANAGEMENT (plan-06 step 6), via agent-admin: every write goes through
 # source-registry, which calls `access` (shared sources need an admin).
@@ -55,6 +75,18 @@
 # with. kind: wfspec sources (phase 2): register writes the row, probes the named
 # `source.*` retriever once and moves it to ready (or failed with the probe's
 # error); retrieve dispatches each source to its retriever by kind. `move` is later.
+#
+# SUMMARIES and the description index (§6.5.3): knowledge-indexer writes a pgvector
+# source's summary (source-summarize) and its source-index document once the source
+# is ready or refreshed; register does it for a kind wfspec source from the probe's
+# passages; delete removes the document.
+#   set_summary  an admin's own summary (origin admin; locked unless locked: false),
+#             and/or a new description / keywords; `summary: null, locked: false`
+#             unlocks and regenerates. Then the document is re-indexed
+#   sync_index   upsert the document of every catalog source (rebuilds the index of
+#             this agent's embedding model), first generating up to `limit` missing
+#             summaries when regenerate_missing. Shared documents need an admin
+#             (source-index skips them otherwise); knowledge-refresh runs it hourly
 # ================================================================================
 
 header:
@@ -62,7 +94,8 @@ header:
   workflow_name: knowledge
 
 context:
-  valid_modes: ["catalog", "retrieve", "register", "reindex", "refresh", "set_refresh", "delete"]
+  valid_modes: ["catalog", "select", "retrieve", "register", "reindex", "refresh", "set_refresh", "delete",
+                "set_summary", "sync_index"]
   table_pattern: "^kbr?_(u_[0-9a-f]{8}_)?[a-z0-9_]{1,48}$"
   # A refresh older than this is taken as dead (the indexer's own timeout is 3600 s).
   refresh_stale_sec: 7200
@@ -78,6 +111,15 @@ context:
   reg_result: {}
   settle_result: {}
   probe_error:
+  probe_passages: []
+  selection:
+  sum_row:
+  sum_error:
+  new_summary:
+  index_result: {}
+  summarized: []
+  sync_errors: []
+  generated: []
 
 input:
   mode: catalog
@@ -88,6 +130,16 @@ input:
   top_k_per_source:
   max_chunks:
   budget_sec: 10
+  # select / retrieve: hierarchical source selection (§6.5.3)
+  select: false
+  top_sources:
+  catalog:
+  # set_summary / sync_index
+  summary:
+  locked:
+  regenerate_missing: false
+  limit: 3
+  resolved_refs: {}
   # register / reindex / delete
   name:
   scope: shared
@@ -123,9 +175,11 @@ main:
         - allowed: "{{ list(kcfg.get('sources') or []) }}"
         - allow_user: "{{ bool(kcfg.get('allow_user_sources')) }}"
 
-    # Both modes start from the catalog.
+    # These modes start from the catalog (select may be handed it by the caller).
     - task_name: list-sources
-      skip_if: "{{ mode not in ['catalog', 'retrieve'] or (not allowed and not allow_user) }}"
+      skip_if: >-
+        {{ mode not in ['catalog', 'select', 'retrieve', 'sync_index'] or (not allowed and not allow_user)
+           or (mode == 'select' and isinstance(catalog, list)) }}
       workflow:
         ref: source-registry
         mode: inline
@@ -139,13 +193,16 @@ main:
           - rows: "{{ ((_ or {}).get('data') or {}).get('sources') or [] }}"
 
     - task_name: build-catalog
-      skip_if: "{{ mode not in ['catalog', 'retrieve'] }}"
+      skip_if: "{{ mode not in ['catalog', 'select', 'retrieve', 'sync_index'] }}"
       set:
-        - _rows: "{{ rows if (allowed or allow_user) else [] }}"
+        - _given: "{{ mode == 'select' and isinstance(catalog, list) }}"
+        - _rows: "{{ [r for r in catalog if isinstance(r, dict) and r.get('name')] if _given else (rows if (allowed or allow_user) else []) }}"
         - _shared: "{{ [r for r in _rows if r.get('scope') == 'shared' and r.get('name') in allowed] }}"
         - _names: "{{ set(r['name'] for r in _shared) }}"
+        # A catalog handed in (select) is already filtered: it is used as is.
         - catalog_rows: >-
-            {{ sorted(_shared + [r for r in _rows if r.get('scope') == 'private' and allow_user
+            {{ _rows if _given else
+               sorted(_shared + [r for r in _rows if r.get('scope') == 'private' and allow_user
                                  and r.get('name') not in _names],
                       key=lambda r: str(r.get('name'))) }}
 
@@ -156,6 +213,58 @@ main:
         - data: "{{ {'sources': [{k: r.get(k) for k in public_fields} for r in catalog_rows]} }}"
 
     # ══════════════════════════════════════════════════════════════════════
+    # SELECT — the upper level of hierarchical retrieval (§6.5.3)
+    # ══════════════════════════════════════════════════════════════════════
+    - task_name: mode-select
+      skip_if: "{{ not (mode == 'select' or (mode == 'retrieve' and select is True and not sources)) }}"
+      tasks:
+        - task_name: plan-select
+          set:
+            - n_sources: "{{ max(1, int(top_sources or kcfg.get('select_top_k') or 3)) }}"
+            - min_score: "{{ kcfg.get('select_min_score') }}"
+            - cat_keys: "{{ [(r.get('name'), r.get('scope')) for r in catalog_rows] }}"
+            - search_hits: []
+            - index_error:
+
+        - task_name: search-index
+          skip_if: "{{ len(catalog_rows) <= n_sources or not str(query or '').strip() }}"
+          workflow:
+            ref: source-index
+            mode: inline
+            input:
+              mode: search
+              agent_id: "{{ agent_id }}"
+              config: "{{ config }}"
+              query: "{{ query }}"
+              top_k: "{{ min(50, max(10, n_sources * 3)) }}"
+              include_private: "{{ any(r.get('scope') == 'private' for r in catalog_rows) }}"
+          output:
+            set:
+              - search_hits: "{{ (((_ or {}).get('data') or {}).get('hits') or []) if (_ or {}).get('ok') else [] }}"
+              - index_error: "{{ None if (_ or {}).get('ok') else (_ or {}).get('error') }}"
+          on_error:
+            catch: true
+            do:
+              set:
+                - index_error: "{{ {'code': 'search_failed', 'message': str(_.get('error_message'))[:300], 'retryable': True} }}"
+
+        - task_name: shape-select
+          set:
+            - _names: "{{ [r.get('name') for r in catalog_rows] }}"
+            - _small: "{{ len(catalog_rows) <= n_sources }}"
+            - _hits: >-
+                {{ [h for h in search_hits if (h.get('name'), h.get('scope')) in cat_keys
+                    and (min_score is None or float(h.get('score') or 0) >= float(min_score))][:n_sources] }}
+            - _by: "{{ 'all' if _small else ('index' if _hits else 'fallback') }}"
+            - selection:
+                sources: "{{ _names if _by != 'index' else [h['name'] for h in _hits] }}"
+                scores: "{{ {h['name']: h.get('score') for h in _hits} if _by == 'index' else {} }}"
+                selected_by: "{{ _by }}"
+                index_error: "{{ index_error }}"
+            - ok: "{{ True if mode == 'select' else ok }}"
+            - data: "{{ selection if mode == 'select' else data }}"
+
+    # ══════════════════════════════════════════════════════════════════════
     # RETRIEVE
     # ══════════════════════════════════════════════════════════════════════
     - task_name: mode-retrieve
@@ -164,7 +273,7 @@ main:
         - task_name: plan-retrieval
           set:
             - _by_name: "{{ {r['name']: r for r in catalog_rows} }}"
-            - _asked: "{{ list(dict.fromkeys(str(s) for s in (sources or []))) }}"
+            - _asked: "{{ list(dict.fromkeys(str(s) for s in ((selection or {}).get('sources') if selection is not None else (sources or [])))) }}"
             - targets: "{{ [_by_name[s] for s in _asked if s in _by_name] }}"
             - dropped#: "{{ [s for s in _asked if s not in _by_name] }}"
             # From the call, else the resolved config; the defaults live only in
@@ -236,6 +345,7 @@ main:
                 errors: "{{ {g['source']: g['error'] for g in per_source if g.get('error')} }}"
                 dropped: "{{ dropped }}"
                 empty: "{{ len(_ranked) == 0 }}"
+                selection: "{{ selection }}"
 
     # ══════════════════════════════════════════════════════════════════════
     # REGISTER / REINDEX — record `indexing`, then index off the chat path
@@ -268,11 +378,12 @@ main:
           workflow:
             ref: "{{ wfspec_name }}"
             mode: sync
-            input: {query: "{{ description or name }}", top_k: 1, config: "{{ source_config }}", budget_sec: 10}
+            input: {query: "{{ description or name }}", top_k: 5, config: "{{ source_config }}", budget_sec: 10}
             options:
               retry_policy: {timeout_sec: 15, max_attempts: 1}
           output:
             set:
+              - probe_passages: "{{ list((_ or {}).get('passages') or []) if isinstance(_, dict) else [] }}"
               - probe_error: "{{ ((_ or {}).get('error') or {}).get('message') if isinstance(_, dict) and (_ or {}).get('error') else (None if isinstance(_, dict) else 'the retriever returned ' + str(_)[:200]) }}"
           on_error:
             catch: true
@@ -295,6 +406,52 @@ main:
           output:
             set:
               - settle_result: "{{ _ or {} }}"
+        # The probe's passages are the sample: a wfspec source has no table to query.
+        - task_name: summarize-wfspec-source
+          skip_if: "{{ not (settle_result.get('ok') and not probe_error and probe_passages) }}"
+          workflow:
+            ref: source-summarize
+            mode: inline
+            input:
+              agent_id: "{{ agent_id }}"
+              row: "{{ settle_result['data']['source'] }}"
+              config: "{{ config }}"
+              resolved_refs: "{{ resolved_refs }}"
+              passages: "{{ probe_passages }}"
+          output:
+            set:
+              - new_summary: "{{ ((_ or {}).get('data') or {}).get('summary') if (_ or {}).get('ok') else None }}"
+          on_error:
+            catch: true
+        - task_name: store-wfspec-summary
+          skip_if: "{{ new_summary is None }}"
+          workflow:
+            ref: source-registry
+            mode: inline
+            input:
+              mode: patch
+              agent_id: "{{ agent_id }}"
+              name: "{{ name }}"
+              scope: "{{ scope }}"
+              patch: {summary: "{{ new_summary }}"}
+              definition_access: "{{ (config or {}).get('access') }}"
+          output:
+            set:
+              - settle_result: "{{ _ if (_ or {}).get('ok') else settle_result }}"
+          on_error:
+            catch: true
+        - task_name: index-wfspec-source
+          skip_if: "{{ not (settle_result.get('ok') and not probe_error) }}"
+          workflow:
+            ref: source-index
+            mode: inline
+            input:
+              mode: upsert
+              agent_id: "{{ agent_id }}"
+              config: "{{ config }}"
+              rows: ["{{ settle_result['data']['source'] }}"]
+          on_error:
+            catch: true
         - task_name: shape-register-wfspec
           set:
             - ok: "{{ bool(reg_result.get('ok')) and bool(settle_result.get('ok')) }}"
@@ -342,6 +499,10 @@ main:
               overwrite: true
               pgvector_secret_key: "{{ kcfg.get('pgvector_secret_key') }}"
               definition_access: "{{ (config or {}).get('access') }}"
+              # The summary and the description index (§6.5.3) need the models,
+              # the embedding model of the index and the prompt refs.
+              config: "{{ config }}"
+              resolved_refs: "{{ resolved_refs }}"
           output:
             set:
               - indexer_id: "{{ _ }}"
@@ -382,6 +543,10 @@ main:
               overwrite: true
               pgvector_secret_key: "{{ kcfg.get('pgvector_secret_key') }}"
               definition_access: "{{ (config or {}).get('access') }}"
+              # The summary and the description index (§6.5.3) need the models,
+              # the embedding model of the index and the prompt refs.
+              config: "{{ config }}"
+              resolved_refs: "{{ resolved_refs }}"
           output:
             set:
               - indexer_id: "{{ _ }}"
@@ -469,6 +634,10 @@ main:
               overwrite: true
               pgvector_secret_key: "{{ kcfg.get('pgvector_secret_key') }}"
               definition_access: "{{ (config or {}).get('access') }}"
+              # The summary and the description index (§6.5.3) need the models,
+              # the embedding model of the index and the prompt refs.
+              config: "{{ config }}"
+              resolved_refs: "{{ resolved_refs }}"
           output:
             set:
               - indexer_id: "{{ _ }}"
@@ -551,8 +720,245 @@ main:
           output:
             set:
               - del_error: "{{ (_ or {}).get('error') }}"
+        # Derived index: best-effort, the next sync_index would not bring it back.
+        - task_name: unindex-deleted
+          skip_if: "{{ not del_row or del_error is not None }}"
+          workflow:
+            ref: source-index
+            mode: inline
+            input:
+              mode: delete
+              agent_id: "{{ agent_id }}"
+              config: "{{ config }}"
+              rows: [{name: "{{ name }}", scope: "{{ scope }}"}]
+          on_error:
+            catch: true
         - task_name: shape-delete
           set:
             - ok: "{{ del_error is None }}"
             - data: "{{ {'removed': name} if del_error is None else None }}"
             - error: "{{ del_error }}"
+
+    # ══════════════════════════════════════════════════════════════════════
+    # SET_SUMMARY — an admin's summary / description, or regenerate (§6.5.3)
+    # ══════════════════════════════════════════════════════════════════════
+    - task_name: mode-set-summary
+      skip_if: "{{ mode != 'set_summary' }}"
+      tasks:
+        - task_name: read-for-summary
+          workflow:
+            ref: source-registry
+            mode: inline
+            input: {mode: get, agent_id: "{{ agent_id }}", name: "{{ name }}", scope: "{{ scope }}"}
+          output:
+            set:
+              - sum_row: "{{ ((_ or {}).get('data') or {}).get('source') }}"
+              - sum_error: "{{ (_ or {}).get('error') }}"
+
+        - task_name: plan-summary
+          skip_if: "{{ sum_row is None }}"
+          set:
+            - _given: "{{ summary if isinstance(summary, dict) else ({'text': summary} if isinstance(summary, str) else None) }}"
+            - _text: "{{ str((_given or {}).get('text') or '').strip() }}"
+            - regenerate: "{{ _given is None and locked is False }}"
+            - _patch: >-
+                {{ dict(({'summary': {'text': _text[:1200],
+                                      'topics': [str(t).strip().lower()[:60] for t in ((_given or {}).get('topics') or []) if str(t).strip()][:12],
+                                      'generated_at': now().isoformat(), 'model': None, 'origin': 'admin'},
+                          'summary_locked': locked is not False} if _given is not None else {}),
+                        **({'summary_locked': False} if regenerate else {}),
+                        **({'summary_locked': bool(locked)} if _given is None and not regenerate and isinstance(locked, bool) else {}),
+                        **({'description': str(description)} if description else {}),
+                        **({'keywords': [str(k) for k in keywords]} if isinstance(keywords, list) and keywords else {})) }}
+            - sum_error: >-
+                {{ {'code': 'invalid_input', 'message': 'summary.text must not be empty', 'retryable': False}
+                     if _given is not None and not _text else
+                   {'code': 'invalid_input', 'message': 'nothing to change: pass summary, locked, description or keywords', 'retryable': False}
+                     if not _patch else None }}
+            - sum_patch: "{{ _patch }}"
+
+        - task_name: patch-summary
+          skip_if: "{{ sum_row is None or sum_error is not None }}"
+          workflow:
+            ref: source-registry
+            mode: inline
+            input:
+              mode: patch
+              agent_id: "{{ agent_id }}"
+              name: "{{ name }}"
+              scope: "{{ scope }}"
+              patch: "{{ sum_patch }}"
+              definition_access: "{{ (config or {}).get('access') }}"
+          output:
+            set:
+              - sum_row: "{{ ((_ or {}).get('data') or {}).get('source') if (_ or {}).get('ok') else sum_row }}"
+              - sum_error: "{{ None if (_ or {}).get('ok') else (_ or {}).get('error') }}"
+
+        - task_name: regenerate-summary
+          skip_if: "{{ sum_row is None or sum_error is not None or not regenerate }}"
+          workflow:
+            ref: source-summarize
+            mode: inline
+            input:
+              agent_id: "{{ agent_id }}"
+              row: "{{ sum_row }}"
+              config: "{{ config }}"
+              resolved_refs: "{{ resolved_refs }}"
+          output:
+            set:
+              - new_summary: "{{ ((_ or {}).get('data') or {}).get('summary') if (_ or {}).get('ok') else None }}"
+              - sum_error: "{{ None if (_ or {}).get('ok') else (_ or {}).get('error') }}"
+
+        - task_name: store-regenerated-summary
+          skip_if: "{{ new_summary is None }}"
+          workflow:
+            ref: source-registry
+            mode: inline
+            input:
+              mode: patch
+              agent_id: "{{ agent_id }}"
+              name: "{{ name }}"
+              scope: "{{ scope }}"
+              patch: {summary: "{{ new_summary }}"}
+              definition_access: "{{ (config or {}).get('access') }}"
+          output:
+            set:
+              - sum_row: "{{ ((_ or {}).get('data') or {}).get('source') if (_ or {}).get('ok') else sum_row }}"
+              - sum_error: "{{ None if (_ or {}).get('ok') else (_ or {}).get('error') }}"
+
+        - task_name: index-summary
+          skip_if: "{{ sum_row is None or sum_error is not None or sum_row.get('status') != 'ready' }}"
+          workflow:
+            ref: source-index
+            mode: inline
+            input:
+              mode: upsert
+              agent_id: "{{ agent_id }}"
+              config: "{{ config }}"
+              rows: ["{{ sum_row }}"]
+          output:
+            set:
+              - index_result: "{{ _ or {} }}"
+          on_error:
+            catch: true
+            do:
+              set:
+                - index_result: "{{ {'ok': False, 'error': {'code': 'index_failed', 'message': str(_.get('error_message'))[:300]}} }}"
+
+        - task_name: shape-set-summary
+          set:
+            - ok: "{{ sum_row is not None and sum_error is None }}"
+            - data: >-
+                {{ {'source': sum_row, 'indexed': bool(index_result.get('ok')) and bool(((index_result.get('data') or {}).get('indexed'))),
+                    'index_error': index_result.get('error')} if (sum_row is not None and sum_error is None) else None }}
+            - error: "{{ sum_error }}"
+
+    # ══════════════════════════════════════════════════════════════════════
+    # SYNC_INDEX — rebuild this agent's description index (§6.5.3)
+    # ══════════════════════════════════════════════════════════════════════
+    - task_name: mode-sync-index
+      skip_if: "{{ mode != 'sync_index' }}"
+      tasks:
+        - task_name: plan-sync
+          set:
+            - to_summarize: >-
+                {{ [r for r in catalog_rows if not r.get('summary') and not r.get('summary_locked')][:max(0, int(limit or 0))]
+                   if regenerate_missing is True else [] }}
+
+        - task_name: summarize-missing
+          skip_if: "{{ not to_summarize }}"
+          loop:
+            in: "{{ to_summarize }}"
+            foreach: sync_row
+            execute_mode: sequential
+            do:
+              task_name: summarize-row
+              workflow:
+                ref: source-summarize
+                mode: inline
+                input:
+                  agent_id: "{{ agent_id }}"
+                  row: "{{ sync_row }}"
+                  config: "{{ config }}"
+                  resolved_refs: "{{ resolved_refs }}"
+              output:
+                data: >-
+                  {{ {'name': sync_row['name'], 'scope': sync_row['scope'],
+                      'summary': ((_ or {}).get('data') or {}).get('summary') if (_ or {}).get('ok') else None,
+                      'error': None if (_ or {}).get('ok') else (_ or {}).get('error')} }}
+              on_error:
+                catch: true
+                do:
+                  set:
+                    - _caught: true
+                  output:
+                    data: "{{ {'name': sync_row['name'], 'scope': sync_row['scope'], 'summary': None, 'error': {'code': 'summarize_failed', 'message': str(_.get('error_message'))[:300]}} }}"
+          output:
+            set:
+              - generated: "{{ [x for x in (_ or []) if isinstance(x, dict) and x.get('summary')] }}"
+              - sync_errors: "{{ [{'name': x['name'], 'scope': x['scope'], 'error': x.get('error')} for x in (_ or []) if isinstance(x, dict) and not x.get('summary')] }}"
+
+        - task_name: store-summaries
+          skip_if: "{{ not to_summarize or not generated }}"
+          loop:
+            in: "{{ generated }}"
+            foreach: gen
+            execute_mode: sequential
+            do:
+              task_name: store-row-summary
+              workflow:
+                ref: source-registry
+                mode: inline
+                input:
+                  mode: patch
+                  agent_id: "{{ agent_id }}"
+                  name: "{{ gen['name'] }}"
+                  scope: "{{ gen['scope'] }}"
+                  patch: {summary: "{{ gen['summary'] }}"}
+                  definition_access: "{{ (config or {}).get('access') }}"
+              output:
+                data: "{{ {'name': gen['name'], 'scope': gen['scope'], 'ok': bool((_ or {}).get('ok')), 'error': (_ or {}).get('error')} }}"
+              on_error:
+                catch: true
+                do:
+                  set:
+                    - _caught: true
+                  output:
+                    data: "{{ {'name': gen['name'], 'scope': gen['scope'], 'ok': False, 'error': {'code': 'patch_failed', 'message': str(_.get('error_message'))[:300]}} }}"
+          output:
+            set:
+              - _stored: "{{ [x for x in (_ or []) if isinstance(x, dict)] }}"
+              - summarized: "{{ [{'name': x['name'], 'scope': x['scope']} for x in _stored if x.get('ok')] }}"
+              - sync_errors: "{{ sync_errors + [{'name': x['name'], 'scope': x['scope'], 'error': x.get('error')} for x in _stored if not x.get('ok')] }}"
+              - _fresh: "{{ {(g['name'], g['scope']): g['summary'] for g in generated if {'name': g['name'], 'scope': g['scope']} in summarized} }}"
+              - catalog_rows: "{{ [dict(r, summary=_fresh[(r['name'], r['scope'])]) if (r['name'], r['scope']) in _fresh else r for r in catalog_rows] }}"
+
+        - task_name: upsert-catalog
+          skip_if: "{{ not catalog_rows }}"
+          workflow:
+            ref: source-index
+            mode: inline
+            input:
+              mode: upsert
+              agent_id: "{{ agent_id }}"
+              config: "{{ config }}"
+              rows: "{{ catalog_rows }}"
+          output:
+            set:
+              - index_result: "{{ _ or {} }}"
+          on_error:
+            catch: true
+            do:
+              set:
+                - index_result: "{{ {'ok': False, 'error': {'code': 'index_failed', 'message': str(_.get('error_message'))[:300], 'retryable': True}} }}"
+
+        - task_name: shape-sync
+          set:
+            - ok: "{{ not catalog_rows or bool(index_result.get('ok')) }}"
+            - data:
+                indexed: "{{ (index_result.get('data') or {}).get('indexed') or [] }}"
+                skipped: "{{ (index_result.get('data') or {}).get('skipped') or [] }}"
+                table_name: "{{ (index_result.get('data') or {}).get('table_name') }}"
+                summarized: "{{ summarized }}"
+                errors: "{{ sync_errors }}"
+            - error: "{{ index_result.get('error') if catalog_rows else None }}"

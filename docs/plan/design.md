@@ -518,6 +518,7 @@ output:
     knowledge:
       sources: [moco-docs]              # shared sources this agent may search
       allow_user_sources: true          # a user's private sources are also offered
+      select_top_k: 3                   # sources a query searches, picked by the description index (§6.5.3)
     memory:
       short_term: {recent_turns: 6, summary_trigger_tokens: 6000, summary_max_tokens: 800}
       long_term:
@@ -1145,8 +1146,10 @@ to search. It is not written to by conversations.
 | Mode | In | Out |
 | --- | --- | --- |
 | `catalog` | — | `{sources: [{name, description, keywords, kind, scope, status}]}`: the `ready` sources allowed by the definition (+ the user's private ones if `allow_user_sources`) |
-| `retrieve` | `sources, query, top_k_per_source, max_chunks, budget_sec` | `{passages: [{n, text, title, url, source, score}], searched, empty}` |
+| `select` | `query, top_sources?, catalog?` | `{sources: [name], scores, selected_by: all\|index\|fallback}`: the sources a query should search (§6.5.3) |
+| `retrieve` | `sources, query, top_k_per_source, max_chunks, budget_sec, select?` | `{passages: [{n, text, title, url, source, score}], searched, empty, selection}`; with `select: true` and no `sources` it runs `select` first |
 | `register` / `reindex` / `delete` / `move` | source management (via `agent-admin`) | — |
+| `set_summary` / `sync_index` | a source's summary (admin), rebuild the description index (§6.5.3) | — |
 
 `retrieve` fans out over the sources in a parallel `loop` (per-source timeout =
 `min(10 s, budget_sec)`; a warm query takes ~0.3 s and the first ~2 s, M5), and
@@ -1212,6 +1215,63 @@ drops its own table. `refresh.every_hours` makes a shared source due for the hou
 `knowledge-refresh` (§6.16); admins can refresh any time (`agent-admin refresh_source`). A query
 already in flight on the old table when it is dropped fails for that one call; the next turn uses
 the new table.
+
+#### 6.5.3 Hierarchical retrieval: the description index (F86)
+
+Retrieval has two levels. The **upper level** is the description index, with one document
+per source: its name, the admin's `description` and `keywords`, and a `summary` with
+`topics`. The **lower level** is each source's own chunks (its table, or its `source.*`
+retriever). `knowledge select` searches the upper level to find the sources a query should
+search, and `retrieve` then searches only those. This replaced System One's per-source
+nouls in the router, which barely told sources apart (plan-09 §8: right 0.58, wrong 0.49)
+and only fit as many sources as `max_questions` allowed.
+
+```yaml
+# source row additions (optional; no schema_version bump, so a reader one version behind still lists the row)
+summary: {text, topics: [..], generated_at, model, origin: generated | admin}
+summary_locked: bool          # an admin summary: re-indexing does not regenerate it
+```
+
+- **Summaries** are generated off the chat path by `source-summarize`. It samples the source
+  (two retrieve-only queries on its table: the description and a generic overview, top 6
+  each, de-duplicated, at most 10; a wfspec source uses its register probe's passages) and
+  asks `llm-invoke(utility, prompt.knowledge.summarize)` for `{summary ≤ 600 chars, topics ≤
+  12}`. `knowledge-indexer` runs it once a pgvector source is ready or refreshed (not when
+  `summary_locked`), then stores the result with `source-registry patch`. A failure never
+  fails indexing. `knowledge set_summary` stores an admin summary (locked) or, with
+  `summary: null, locked: false`, unlocks and regenerates.
+- **The index** is owned by `source-index` (one owner, §4.3). It is a derived index like
+  memory-vector, rebuilt by `knowledge sync_index`, so failures are reported and never
+  raised. There is one table per embedding model, `kbd_<checksum of model_name, base_url,
+  embed_dim>`, because vectors from different models are not comparable and an agent reads
+  only its own `models.embedding`'s table. Document ids are `shared|<name>` and
+  `<h>|<name>`, `<h>` being the 8-hex user checksum of private table names; metadata is
+  `{name, scope, owner}`. A private document is always written under the caller's `<h>`.
+  A shared one needs `access` write on shared (a caller without it gets the row back in
+  `skipped`). A search is one filtered query for `owner: shared`, plus one for the caller's
+  `<h>` when the catalog holds private sources: llama_index filters are exact-match AND.
+- **select**: a catalog of at most `knowledge.select_top_k` (3) sources is returned whole
+  with no query (`all`). Otherwise the index's hits are kept only when they are in the
+  catalog with the same name and scope (so shadowing holds), at or above
+  `knowledge.select_min_score` when it is set, best first, at most `select_top_k`
+  (`index`). An index that fails or finds nothing gives the whole catalog (`fallback`),
+  which is what retrieval did before.
+- **Callers**:
+  - the router (§6.7.3 step 5), for every route to a profile that requires sources,
+    including a slash command or the only profile;
+  - `knowledge_search` (`retrieve` with `select: true`), which also brings in the user's
+    private sources when `allow_user_sources` is set;
+  - `retrieval.sources: all` and explicit lists in a profile are unchanged.
+- **Kept current** by:
+  - the indexer (index, refresh);
+  - `register` of a wfspec source;
+  - `set_summary`;
+  - `delete`, which removes the document;
+  - the hourly `knowledge-refresh` (§6.16): `sync_index` once per agent that lists shared
+    sources, as that agent, generating up to 2 missing summaries each. This also backfills
+    sources indexed before the index existed and covers a new embedding model's table. A
+    user's private documents in another model's table come from their own `sync_index`
+    (agent-admin `sync_source_index`, UI Knowledge → Rebuild description index).
 
 ---
 
@@ -1354,22 +1414,24 @@ action → ignored.
    both backends down → default_profile
 3. interpret (set task):
      route     = choices.route, if available; else default_profile
-     sources   = catalog sources with nouls[source_i] ≥ source_min_p
-     a profile with requires.sources but no source above threshold → default_profile
      clarify   = scores.ambiguity ≥ clarify_min_score AND confidence.route < min_confidence
      tags      = tokens(message) ∩ tag_vocabulary (tags from tools and memory items)
 4. rewrite, only if nouls.needs_context ≥ threshold AND profile.needs_rewrite:
      llm-invoke(utility, prompt.rewrite) → rewritten_query (15s, 1 attempt; failure → original)
-5. clarify text: templated "Do you want me to <A> or <B>?" from the top-2 route probabilities,
-   using each profile's route_description (and source description when the two differ only
-   by source). No chat-model call.
+5. sources (F86): the route is a profile with requires.sources (fast paths included) →
+     knowledge select(catalog, rewritten_query) (§6.5.3), inline: one embedding and one
+     vector query (~0.3 s), none when the catalog is ≤ select_top_k. A custom router's own
+     sources are used as they are. No source → default_profile
+6. clarify text: templated "Do you want me to <A> or <B>?" from the top-2 route probabilities,
+   using each profile's route_description. No chat-model call.
 ```
 
 A first turn, or a self-contained follow-up, is routed with **one System One call and no
 chat-model call**.
 
-Two measured adjustments (plan-09 §8, F45). A profile that requires sources but has none above
-`source_min_p` takes the top-1 source asked about, while source nouls separate weakly. And with
+Sources were System One nouls (`source_<i>`, `source_min_p`) until F86. They separated weakly
+and capped the catalog at `max_questions`, so the description index picks them now (§6.5.3).
+One measured adjustment remains (plan-09 §8, F45): with
 history, a deictic message ("its", "that", "the second one", a leading "and") counts as
 needing context even when the `needs_context` noul says no: on local Laya that noul could not
 tell follow-ups from self-contained questions. Thresholds (`decisions.route.*`) are provisional
@@ -1871,7 +1933,7 @@ retrieval and memory without a custom wfspec:
 
 | Tool | Binding | Side effects | Default |
 | --- | --- | --- | --- |
-| `knowledge_search` | `knowledge retrieve` over the agent's catalog | none | auto |
+| `knowledge_search` | `knowledge retrieve` with `select: true`: the catalog sources the description index picks (§6.5.3) | none | auto |
 | `memory_recall` | `memory recall` | none | auto |
 | `memory_remember` | `memory remember` (user / session scope only) | write | approve |
 | `read_artifact` | `tool-executor read_artifact` | none | auto, always offered when an artifact exists in the turn |
@@ -2454,7 +2516,7 @@ table (wfspec, cron or `every_sec`, enabled, input) is deployment-wide, so it li
 | wfspec | Trigger | Does |
 | --- | --- | --- |
 | `knowledge-indexer` / `knowledge-index-run` | `knowledge register/reindex` | index a pgvector source |
-| `knowledge-refresh` | schedule, hourly check | refresh (§6.5.2, keeps serving) the shared sources whose `refresh.every_hours` has passed since the last attempt, oldest first, ≤ 3 per run, each through an agent whose config lists it (that agent's admin authorises the write; a source no agent lists is skipped). Private sources are their owner's to refresh (F51) |
+| `knowledge-refresh` | schedule, hourly check | refresh (§6.5.2, keeps serving) the shared sources whose `refresh.every_hours` has passed since the last attempt, oldest first, ≤ 3 per run, each through an agent whose config lists it (that agent's admin authorises the write; a source no agent lists is skipped). Private sources are their owner's to refresh (F51). Then, every run, `knowledge sync_index` once per agent that lists shared sources: description index documents and up to 2 missing summaries each (§6.5.3, F86) |
 | `agent-janitor` | schedule, hourly | roll up agent-wide daily usage for cost limits (§6.10.5) from the global `usage_day:<day>:<uid>` rows and pause / unpause the agent |
 | `session-housekeep` | detached from `agent-session` at every idle stop and retire, **as the user** | over the user's own sessions of the agent, oldest-updated first: retire sessions whose entity is gone -- since 0.11 the normal case, as an entity stops 10 min after going idle (§4.3) -- with no memory step (the idle stop already ran it); expire their pending actions when due; apply retention (§8.1); enforce memory caps and lazy decay (§6.4.4). Lazy: a user who never returns keeps their rows |
 | `job-manager reconcile` | the session's `init`, as the user | besides relaying, fail a stuck job whose entity is gone (probe first; never on doubt) |
@@ -2714,7 +2776,7 @@ promotion merges, episode digests, titles, claude and builder work.
 | Key | Type | Offered when | Instructions / criteria |
 | --- | --- | --- | --- |
 | `route` | choice | always | labels = available profiles' `route_description`s, + `pending_approve` / `pending_reject` / `pending_revise` while a pending action exists |
-| `source_<i>` | noul | a profile requires sources | "Could the `<name>` source (`<description>`, keywords …) help answer the current message?" |
+| `source_<i>` | noul | `offer_sources` (the harness router no longer offers them, F86: a custom router may) | "Could the `<name>` source (`<description>`, keywords …) help answer the current message?" |
 | `needs_context` | noul | history exists | "Does the current message only make sense with the conversation so far?" |
 | `ambiguity` | score | always | `["clear", "somewhat ambiguous", "too ambiguous to answer without asking"]` |
 | `negative_feedback` | noul | a previous answer exists | "Is the user saying the previous answer was wrong or unhelpful?" |

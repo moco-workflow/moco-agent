@@ -14,7 +14,11 @@
 #   scripts/dev-stage.sh moco-diagnose   # the moco-diagnose toolkit (read the caller's Langfuse traces)
 #   scripts/dev-stage.sh chat "hello"    # one turn on a throwaway session
 #   scripts/dev-stage.sh chat "hello" my-session-1
-#   scripts/dev-stage.sh seed ops-assistant   # install an agent's tool manifests
+#   scripts/dev-stage.sh seed ops-assistant   # install an agent's tool manifests and memory,
+#                                        #   and (re)install the harness schedules
+#   scripts/dev-stage.sh schedules       # (re)install the harness schedules only (agent-schedules
+#                                        #   install): idempotent, keeps admin pause/resume
+#   scripts/dev-stage.sh schedules status   # list the harness schedules and next fire times
 #   scripts/dev-stage.sh evolve-provider personal-assistant   # import the moco-evolve tools into
 #                                        #   that agent's moco-evolve toolset (admin; plan-19 step 6)
 #   scripts/dev-stage.sh diagnose-provider personal-assistant # the same for moco-diagnose
@@ -138,6 +142,14 @@ case "${1:-all}" in
   seed)
     seed "${2:?usage: dev-stage.sh seed <agent_id>}"
     ;;
+  schedules)
+    # The harness's offline jobs are platform schedules held in Temporal, running as whoever
+    # installs them: run this as an admin, and again after a Temporal dev server reset.
+    mode="${2:-install}"
+    case "$mode" in install|status) ;; *) echo "usage: dev-stage.sh schedules [install|status]" >&2; exit 2 ;; esac
+    echo "==> agent-schedules $mode on stage '$STAGE'"
+    moco run agent-harness-ops/agent-schedules --tier "$STAGE" -i "{\"mode\": \"$mode\"}"
+    ;;
   evolve-provider)
     # A workflow provider over the deployed moco-evolve package, at agent scope. Each tool's
     # permission follows its declared side effects (none/read auto, write/external approve);
@@ -163,7 +175,7 @@ print(json.dumps(d))' "$msg" "${3:-}" "${MOCO_AGENT:-}" "${MOCO_ANSWER_TIMEOUT:-
     moco run agent-harness/agent-cli --tier "$STAGE" --debug --trace -i "$input"
     ;;
   *)
-    echo "unknown command: $1 (all | harness | skeleton | measure | moco-assistant | ops-assistant | personal-assistant | demo-tools | moco-evolve | seed | evolve-provider | chat)" >&2
+    echo "unknown command: $1 (all | harness | skeleton | measure | moco-assistant | ops-assistant | personal-assistant | demo-tools | moco-evolve | moco-diagnose | seed | schedules | evolve-provider | diagnose-provider | chat)" >&2
     exit 2
     ;;
 esac

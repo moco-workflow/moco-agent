@@ -1,0 +1,153 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# SOURCE-SUMMARIZE — generate a knowledge source's summary (design §6.5.3)
+# ================================================================================
+#
+#   in                                              data out
+#   ─────────────────────────────────────────────── ────────────────────────────────
+#   agent_id, row (source row), config (resolved:   {summary: {text, topics, generated_at,
+#   models, knowledge.pgvector_secret_key),           model, origin: generated},
+#   resolved_refs?, passages?                         sampled}
+#
+# Pure: writes nothing. Its callers store the result on the row (source-registry
+# patch) and re-index the description (source-index upsert): knowledge-indexer after
+# an index or a refresh, knowledge set_summary (regenerate), sync_index (backfill),
+# register of a kind wfspec source (from the probe's passages).
+#
+#   1. SAMPLE: `passages` when the caller has them (a wfspec source's probe); else, for
+#      a pgvector source, two retrieve-only queries on its table with the row's own
+#      embedding model -- the admin description (or the name) and a generic overview
+#      query -- top_k 6 each, de-duplicated, at most max_passages. A failing query is
+#      skipped.
+#   2. llm-invoke(utility, prompt.knowledge.summarize). The prompt resolves through the
+#      caller's resolved_refs when it has the name, else the harness default: the
+#      indexer runs detached, outside any session that loaded an agent's refs.
+# Any failure is ok: false with summary null; it never raises, so indexing never fails
+# because a summary could not be written.
+# ================================================================================
+
+header:
+  schema_version: 2.0.0
+  workflow_name: source-summarize
+
+context:
+  sample_top_k: 6
+  max_passages: 10
+  max_chars: 600
+  max_topics: 12
+  overview_query: "overview introduction getting started what is covered"
+  default_ref:
+    knowledge.summarize: {wfspec: agent-harness-prompts/prompt.knowledge.summarize, owner: harness}
+  sampled: []
+  llm_result: {}
+  ok: false
+  data:
+  error:
+
+input:
+  agent_id:
+  row: {}
+  config: {}
+  resolved_refs: {}
+  passages: []
+
+output:
+  ok: "{{ ok }}"
+  data: "{{ data }}"
+  error: "{{ error }}"
+
+main:
+  tasks:
+    - task_name: plan-sample
+      set:
+        - src_row: "{{ row or {} }}"
+        - given: >-
+            {{ [{'title': p.get('title'), 'text': str(p.get('text'))} for p in (passages or [])
+                if isinstance(p, dict) and p.get('text')] }}
+        - can_query: >-
+            {{ not given and src_row.get('kind', 'pgvector') == 'pgvector'
+               and bool(src_row.get('table_name')) and bool(src_row.get('embed_model_info')) }}
+        - queries: "{{ list(dict.fromkeys(q for q in [str(src_row.get('description') or src_row.get('name') or '').strip(), overview_query] if q)) }}"
+
+    - task_name: sample-source
+      skip_if: "{{ not can_query }}"
+      loop:
+        in: "{{ queries }}"
+        foreach: sample_query
+        execute_mode: parallel
+        do:
+          task_name: sample-query
+          activity:
+            type: llama_index.query
+            input:
+              query: "{{ sample_query }}"
+              vectordb_info:
+                connection_string_secret_key: "{{ (((config or {}).get('knowledge') or {}).get('pgvector_secret_key')) or '' }}"
+                table_name: "{{ src_row['table_name'] }}"
+              embed_model_info: "{{ src_row['embed_model_info'] }}"
+              top_k: "{{ sample_top_k }}"
+              response_mode: retrieve
+            options:
+              retry_policy: {timeout_sec: 30, max_attempts: 1}
+          on_error:
+            catch: true
+      output:
+        set:
+          - sampled: >-
+              {{ [{'title': str((n.get('metadata') or {}).get('title') or (n.get('metadata') or {}).get('file_name') or ''),
+                   'text': str(n.get('text'))}
+                  for res in (_ or []) if isinstance(res, dict)
+                  for n in (res.get('nodes') or []) if isinstance(n, dict) and n.get('text')] }}
+
+    - task_name: pick-passages
+      set:
+        - _all: "{{ given or sampled }}"
+        - picked: >-
+            {{ [p for i, p in enumerate(_all) if p['text'] not in [q['text'] for q in _all[:i]]][:max_passages] }}
+        - error: >-
+            {{ None if picked else
+               {'code': 'no_content', 'message': 'no passages to summarize source ' + str(src_row.get('name')), 'retryable': True} }}
+
+    - task_name: summarize
+      skip_if: "{{ not picked }}"
+      workflow:
+        ref: agent-harness-foundation/llm-invoke
+        mode: inline
+        input:
+          mode: render_and_chat
+          agent_id: "{{ agent_id }}"
+          role: utility
+          models: "{{ (config or {}).get('models') or {} }}"
+          prompt: knowledge.summarize
+          resolved_refs: "{{ dict(default_ref, **(resolved_refs if isinstance(resolved_refs, dict) else {})) }}"
+          variables:
+            name: "{{ src_row.get('name') }}"
+            description: "{{ src_row.get('description') or '' }}"
+            keywords: "{{ list(src_row.get('keywords') or []) }}"
+            passages: "{{ picked }}"
+            max_chars: "{{ max_chars }}"
+      output:
+        set:
+          - llm_result: "{{ _ or {} }}"
+      on_error:
+        catch: true
+        do:
+          set:
+            - llm_result: "{{ {'ok': False, 'error': {'code': 'summarize_failed', 'message': str(_.get('error_message'))[:300], 'retryable': True}} }}"
+
+    - task_name: shape-summary
+      skip_if: "{{ not picked }}"
+      set:
+        - _parsed: "{{ ((llm_result.get('data') or {}).get('parsed') or {}) if llm_result.get('ok') else {} }}"
+        - _text: "{{ str(_parsed.get('summary') or '').strip()[:max_chars * 2] }}"
+        - ok: "{{ bool(_text) }}"
+        - data: >-
+            {{ {'summary': {'text': _text,
+                            'topics': [str(t).strip().lower()[:60] for t in (_parsed.get('topics') or []) if str(t).strip()][:max_topics],
+                            'generated_at': now().isoformat(),
+                            'model': (llm_result.get('data') or {}).get('model'),
+                            'origin': 'generated'},
+                'sampled': len(picked)} if _text else None }}
+        - error: >-
+            {{ None if _text else (llm_result.get('error')
+               or {'code': 'invalid_json', 'message': 'the summary reply had no summary', 'retryable': True}) }}

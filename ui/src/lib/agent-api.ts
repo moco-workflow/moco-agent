@@ -44,6 +44,9 @@ import type {
   SaveConfigResult,
   SessionSummary,
   SourceScope,
+  SetSourceSummaryRequest,
+  SetSourceSummaryResult,
+  SyncSourceIndexResult,
   QualityReport,
   CapabilityRequest,
   RequestStatus,
@@ -391,6 +394,38 @@ export function setSourceRefresh(
 }
 
 /** Removes the row and drops its vector table. */
+/**
+ * Set a source's summary (stored locked, origin admin) and/or its description and
+ * keywords, or regenerate it: `{summary: null, locked: false}`. The description index is
+ * updated either way.
+ */
+export function setSourceSummary(
+  agentId: string,
+  name: string,
+  scope: SourceScope,
+  request: SetSourceSummaryRequest,
+  token: string | null
+): Promise<SetSourceSummaryResult> {
+  return admin('set_source_summary', agentId, { name, scope, ...request }, token);
+}
+
+/**
+ * Rebuild the description index for this agent's sources (shared ones need an admin),
+ * first generating up to `limit` missing summaries. Each summary is a model call.
+ */
+export function syncSourceIndex(
+  agentId: string,
+  options: { regenerateMissing?: boolean; limit?: number },
+  token: string | null
+): Promise<SyncSourceIndexResult> {
+  return admin(
+    'sync_source_index',
+    agentId,
+    { regenerate_missing: options.regenerateMissing ?? true, limit: options.limit ?? 3 },
+    token
+  );
+}
+
 export function deleteSource(
   agentId: string,
   name: string,

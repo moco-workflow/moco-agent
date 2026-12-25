@@ -26,6 +26,14 @@
 # (`unused`): nothing reads it. Agent configs are resolved (in parallel) only when
 # something is due.
 #
+# DESCRIPTIONS (§6.5.3): every run then calls `knowledge sync_index` once per agent
+# that lists shared sources (sequentially, as that agent, with its config), which
+# upserts their source-index documents into the index of the agent's embedding model
+# and generates up to max_summaries missing summaries per agent. That is how sources
+# indexed before the hierarchical index existed, a new agent or a new embedding model
+# get their documents without an operator. Agent configs are therefore resolved on
+# every run, not only when a refresh is due.
+#
 # PRIVATE sources are not refreshed here: a user's `<uid>:agent-harness` namespace
 # cannot be listed by another user (F51). Their owner refreshes them (agent-admin
 # refresh_source).
@@ -45,11 +53,15 @@ context:
   started: []
   skipped: []
   errors: []
+  synced: []
   ok: true
   error:
 
 input:
   max_sources: 3
+  # sync_index per agent: summaries generated at most this many per agent and run
+  max_summaries: 2
+  sync_descriptions: true
 
 output:
   ok: "{{ ok }}"
@@ -58,6 +70,7 @@ output:
     started: "{{ started }}"
     skipped: "{{ skipped }}"
     errors: "{{ errors }}"
+    synced: "{{ synced }}"
   error: "{{ error }}"
 
 main:
@@ -95,7 +108,7 @@ main:
                                         key=lambda x: (x[1].isoformat() if x[1] else '', str(x[0].get('name'))))][:max(0, int(max_sources or 0))] }}
 
     - task_name: list-agents
-      skip_if: "{{ not due_rows }}"
+      skip_if: "{{ not due_rows and not sync_descriptions }}"
       workflow:
         ref: agent-harness-foundation/agent-registry
         mode: inline
@@ -111,7 +124,7 @@ main:
             - errors: "{{ [{'name': '*', 'error': {'code': 'agent_list_failed', 'message': str(_.get('error_message'))[:300]}}] }}"
 
     - task_name: resolve-agent-configs
-      skip_if: "{{ not due_rows or not agent_ids }}"
+      skip_if: "{{ (not due_rows and not sync_descriptions) or not agent_ids }}"
       loop:
         in: "{{ agent_ids }}"
         foreach: refresh_aid
@@ -169,3 +182,42 @@ main:
           - errors: >-
               {{ errors + [{'name': p['name'], 'error': (r or {}).get('error') if isinstance(r, dict) else {'code': 'refresh_failed', 'message': str(r)[:300]}}
                            for p, r in zip(_todo, _ or []) if not (isinstance(r, dict) and r.get('ok'))] }}
+
+    # ── descriptions: one sync_index per agent with shared sources (§6.5.3) ──
+    - task_name: sync-descriptions
+      skip_if: >-
+        {{ not sync_descriptions or not [a for a in sorted(agent_configs)
+                                         if ((agent_configs[a] or {}).get('knowledge') or {}).get('sources')] }}
+      loop:
+        in: >-
+          {{ [a for a in sorted(agent_configs) if ((agent_configs[a] or {}).get('knowledge') or {}).get('sources')] }}
+        foreach: sync_aid
+        execute_mode: sequential
+        do:
+          task_name: sync-agent-index
+          workflow:
+            ref: knowledge
+            mode: inline
+            input:
+              mode: sync_index
+              agent_id: "{{ sync_aid }}"
+              config: "{{ dict(agent_configs[sync_aid], knowledge=dict((agent_configs[sync_aid] or {}).get('knowledge') or {}, allow_user_sources=False)) }}"
+              regenerate_missing: true
+              limit: "{{ max_summaries }}"
+          output:
+            data: >-
+              {{ {'agent_id': sync_aid, 'ok': bool((_ or {}).get('ok')),
+                  'indexed': len(((_ or {}).get('data') or {}).get('indexed') or []),
+                  'summarized': [x.get('name') for x in (((_ or {}).get('data') or {}).get('summarized') or [])],
+                  'table_name': ((_ or {}).get('data') or {}).get('table_name'),
+                  'error': (_ or {}).get('error')} }}
+          on_error:
+            catch: true
+            do:
+              set:
+                - _sync_failed: true
+              output:
+                data: "{{ {'agent_id': sync_aid, 'ok': False, 'error': {'code': 'sync_failed', 'message': str(_.get('error_message'))[:300]}} }}"
+      output:
+        set:
+          - synced: "{{ [x for x in (_ or []) if isinstance(x, dict)] }}"

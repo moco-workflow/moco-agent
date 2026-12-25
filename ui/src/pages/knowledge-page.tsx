@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Info, Library, Plus } from 'lucide-react';
+import { Info, Library, ListTree, Plus } from 'lucide-react';
 import { SettingsLayout } from '@/components/ui/settings-layout';
 import { SourceRow } from '@/components/knowledge/source-row';
 import { SourceForm } from '@/components/knowledge/source-form';
@@ -10,12 +10,45 @@ import { useAgent } from '@/lib/agent-context';
 import type { KnowledgeSource } from '@/types/admin';
 
 export function KnowledgePage() {
-  const { sources, isLoading, error, isIndexing, register, reindex, remove, refreshNow, setRefreshInterval } =
-    useSources();
+  const {
+    sources,
+    isLoading,
+    error,
+    isIndexing,
+    register,
+    reindex,
+    remove,
+    refreshNow,
+    setRefreshInterval,
+    setSummary,
+    syncIndex,
+  } = useSources();
   const { agentConfig, readOnly, role, displayName } = useAgent();
   const { options: secretOptions } = useSecretNames();
   const { providers } = useModelCatalog();
   const [adding, setAdding] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [syncNote, setSyncNote] = useState<string | null>(null);
+
+  // The description index (design §6.5.3): one document per source, searched to pick
+  // the sources a question goes to. The hourly refresh job keeps it current; this
+  // rebuilds it now and generates missing summaries.
+  const rebuildIndex = async () => {
+    setSyncing(true);
+    setSyncNote(null);
+    try {
+      const r = await syncIndex();
+      const parts = [`${r.indexed.length} indexed`];
+      if (r.summarized.length) parts.push(`${r.summarized.length} summarized`);
+      if (r.skipped.length) parts.push(`${r.skipped.length} shared skipped (admins only)`);
+      if (r.errors.length) parts.push(`${r.errors.length} summaries failed`);
+      setSyncNote(`Description index: ${parts.join(', ')}.`);
+    } catch (err) {
+      setSyncNote(err instanceof Error ? err.message : 'Could not rebuild the description index');
+    } finally {
+      setSyncing(false);
+    }
+  };
 
   const knowledge = agentConfig?.config.knowledge ?? {};
   const listed = knowledge.sources ?? [];
@@ -52,15 +85,31 @@ export function KnowledgePage() {
       )}
 
       {!adding && readOnly === false && (
-        <button
-          type="button"
-          onClick={() => setAdding(true)}
-          className="mb-4 flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-500"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          Add source
-        </button>
+        <div className="mb-4 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setAdding(true)}
+            className="flex items-center gap-1.5 rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-500"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Add source
+          </button>
+          {sources.length > 0 && (
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={() => void rebuildIndex()}
+              className="flex items-center gap-1.5 rounded-md border border-gray-700 px-3 py-1.5 text-xs text-gray-300 hover:bg-gray-800 hover:text-white disabled:opacity-50"
+              title="Re-index every source's description and generate missing summaries. Questions search the sources whose descriptions match best."
+            >
+              <ListTree className="h-3.5 w-3.5" />
+              {syncing ? 'Rebuilding…' : 'Rebuild description index'}
+            </button>
+          )}
+        </div>
       )}
+
+      {syncNote && <p className="mb-3 text-xs text-gray-400">{syncNote}</p>}
 
       {adding && agentConfig && (
         <div className="mb-6">
@@ -106,6 +155,7 @@ export function KnowledgePage() {
               onReindex={() => reindex(s.name, s.scope)}
               onRefresh={() => refreshNow(s.name, s.scope)}
               onSetRefreshInterval={(hours) => setRefreshInterval(s.name, s.scope, hours)}
+              onSetSummary={(request) => setSummary(s.name, s.scope, request)}
               onDelete={() => remove(s.name, s.scope)}
             />
           ))}

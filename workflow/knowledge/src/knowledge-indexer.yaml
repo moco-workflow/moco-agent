@@ -36,6 +36,15 @@
 #                    target table and leave the row to whoever has it
 # A failed drop leaves an orphan table (named in `dropped` as false); it holds no row's
 # data, and the next refresh into that name overwrites it.
+#
+# DESCRIPTION (§6.5.3, hierarchical retrieval): once the source is ready -- indexed,
+# or refreshed and swapped -- source-summarize writes its summary from a sample of
+# the new table (skipped when an admin locked theirs, summary_locked), stored with
+# source-registry patch, and source-index upserts its document so `knowledge select`
+# can find it. Both are best-effort: a missing summary leaves the description alone
+# in the index, and a failed upsert is repaired by the next sync_index. `config` (the
+# caller's resolved config: models, knowledge, access) and `resolved_refs` come from
+# the facade; an old caller without them skips this step.
 # ================================================================================
 
 header:
@@ -50,6 +59,9 @@ context:
   dropped:
   final_status:
   error_message:
+  described_row:
+  new_summary:
+  described: {}
 
 input:
   agent_id:
@@ -64,6 +76,9 @@ input:
   # refresh: build target_table beside the serving table, then swap (see above)
   refresh: false
   target_table:
+  # the description step (§6.5.3)
+  config: {}
+  resolved_refs: {}
 
 output:
   name: "{{ name }}"
@@ -73,6 +88,7 @@ output:
   per_source: "{{ per_source }}"
   table_name: "{{ index_table }}"
   dropped: "{{ dropped }}"
+  described: "{{ described }}"
 
 main:
   tasks:
@@ -222,3 +238,70 @@ main:
         do:
           set:
             - dropped: "{{ {'table_name': drop_table, 'ok': False, 'error': str(_.get('error_message'))[:300]} }}"
+
+    # ── the description: summary + source-index document (§6.5.3) ───────────
+    - task_name: pick-described-row
+      set:
+        - _src: >-
+            {{ ((recorded or {}).get('data') or {}).get('source') if not refresh else
+               (swap_result.get('data') or {}).get('source') }}
+        - described_row: >-
+            {{ _src if (final_status == 'ready' and isinstance(_src, dict)
+                        and ((config or {}).get('models') or {}).get('embedding')) else None }}
+
+    - task_name: summarize-source
+      skip_if: "{{ described_row is None or bool(described_row.get('summary_locked')) }}"
+      workflow:
+        ref: source-summarize
+        mode: inline
+        input:
+          agent_id: "{{ agent_id }}"
+          row: "{{ described_row }}"
+          config: "{{ dict(config, knowledge=dict((config or {}).get('knowledge') or {}, pgvector_secret_key=pgvector_secret_key)) }}"
+          resolved_refs: "{{ resolved_refs }}"
+      output:
+        set:
+          - new_summary: "{{ ((_ or {}).get('data') or {}).get('summary') if (_ or {}).get('ok') else None }}"
+          - described: "{{ {'summary_error': None if (_ or {}).get('ok') else (_ or {}).get('error')} }}"
+      on_error:
+        catch: true
+        do:
+          set:
+            - described: "{{ {'summary_error': str(_.get('error_message'))[:300]} }}"
+
+    - task_name: store-summary
+      skip_if: "{{ described_row is None or new_summary is None }}"
+      workflow:
+        ref: source-registry
+        mode: inline
+        input:
+          mode: patch
+          agent_id: "{{ agent_id }}"
+          name: "{{ name }}"
+          scope: "{{ scope }}"
+          patch: {summary: "{{ new_summary }}"}
+          definition_access: "{{ definition_access }}"
+      output:
+        set:
+          - described_row: "{{ ((_ or {}).get('data') or {}).get('source') if (_ or {}).get('ok') else dict(described_row, summary=new_summary) }}"
+      on_error:
+        catch: true
+
+    - task_name: index-description
+      skip_if: "{{ described_row is None }}"
+      workflow:
+        ref: source-index
+        mode: inline
+        input:
+          mode: upsert
+          agent_id: "{{ agent_id }}"
+          config: "{{ dict(config, knowledge=dict((config or {}).get('knowledge') or {}, pgvector_secret_key=pgvector_secret_key)) }}"
+          rows: ["{{ described_row }}"]
+      output:
+        set:
+          - described: "{{ dict(described, summary=bool(new_summary), indexed=bool((_ or {}).get('ok')), index_error=(_ or {}).get('error')) }}"
+      on_error:
+        catch: true
+        do:
+          set:
+            - described: "{{ dict(described, summary=bool(new_summary), indexed=False, index_error=str(_.get('error_message'))[:300]) }}"

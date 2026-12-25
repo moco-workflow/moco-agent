@@ -134,3 +134,62 @@ test_cases:
         error_type: AbortError
         error_message: "knowledge-indexer: source moco-docs (shared) is not refreshing into kb_moco_docs"
 
+  # ── the description (F86, §6.5.3): summary + source-index document ──────
+  - id: a-ready-source-gets-its-summary-and-description-document
+    input: {name: moco-docs, index_sources: [{kind: site, url: "http://x"}], pgvector_secret_key: K, config: {models: {embedding: {model_name: m, embed_dim: 8}}, knowledge: {}}}
+    mocks:
+      - {step_name: read-source, _: *row}
+      - {step_name: run-index, _: {node_count: 120, failed_sources: [], per_source: []}}
+      - {step_name: record-verdict, _: {ok: true, data: {source: {name: moco-docs, scope: shared, status: ready, table_name: kb_moco_docs, embed_model_info: {model_name: m, embed_dim: 8}}}, error: null}}
+      - step_name: summarize-source
+        _: "{{ {'ok': True, 'data': {'summary': {'text': 'Moco docs', 'topics': [], 'origin': 'generated'}}} if described_row['table_name'] == 'kb_moco_docs' else 1 / 0 }}"
+      - step_name: store-summary
+        _: "{{ {'ok': True, 'data': {'source': dict(described_row, summary=new_summary)}} }}"
+      - step_name: index-description
+        _: "{{ {'ok': True, 'data': {'indexed': [{'name': 'moco-docs', 'scope': 'shared'}]}} if described_row['summary']['text'] == 'Moco docs' else 1 / 0 }}"
+    expect:
+      output:
+        - status: ready
+        - described: {summary_error: null, summary: true, indexed: true, index_error: null}
+
+  - id: a-locked-summary-is-kept-and-the-document-still-indexed
+    input: {name: moco-docs, index_sources: [{kind: site, url: "http://x"}], pgvector_secret_key: K, config: {models: {embedding: {model_name: m, embed_dim: 8}}, knowledge: {}}}
+    mocks:
+      - {step_name: read-source, _: *row}
+      - {step_name: run-index, _: {node_count: 5, failed_sources: [], per_source: []}}
+      - {step_name: record-verdict, _: {ok: true, data: {source: {name: moco-docs, scope: shared, status: ready, summary_locked: true, summary: {text: "admin text"}}}, error: null}}
+      - {step_name: summarize-source, _: "{{ 1 / 0 }}"}
+      - {step_name: store-summary, _: "{{ 1 / 0 }}"}
+      - step_name: index-description
+        _: "{{ {'ok': True, 'data': {}} if described_row['summary']['text'] == 'admin text' else 1 / 0 }}"
+    expect:
+      output:
+        - status: ready
+        - described: {summary: false, indexed: true, index_error: null}
+
+  - id: a-failed-index-writes-no-description
+    input: {name: moco-docs, index_sources: [{kind: site, url: "http://x"}], pgvector_secret_key: K, config: {models: {embedding: {model_name: m, embed_dim: 8}}}}
+    mocks:
+      - {step_name: read-source, _: *row}
+      - {step_name: run-index, _: {node_count: 0, failed_sources: [], per_source: []}}
+      - {step_name: record-verdict, _: *recorded}
+      - {step_name: summarize-source, _: "{{ 1 / 0 }}"}
+      - {step_name: index-description, _: "{{ 1 / 0 }}"}
+    expect:
+      output:
+        - status: failed
+        - described: {}
+
+  - id: a-failed-summary-still-indexes-the-description
+    input: {name: moco-docs, index_sources: [{kind: site, url: "http://x"}], pgvector_secret_key: K, config: {models: {embedding: {model_name: m, embed_dim: 8}}, knowledge: {}}}
+    mocks:
+      - {step_name: read-source, _: *row}
+      - {step_name: run-index, _: {node_count: 5, failed_sources: [], per_source: []}}
+      - {step_name: record-verdict, _: {ok: true, data: {source: {name: moco-docs, scope: shared, status: ready}}, error: null}}
+      - {step_name: summarize-source, _: {ok: false, data: null, error: {code: timeout, message: t}}}
+      - {step_name: store-summary, _: "{{ 1 / 0 }}"}
+      - {step_name: index-description, _: {ok: true, data: {}}}
+    expect:
+      output:
+        - status: ready
+        - described: {summary_error: {code: timeout, message: t}, summary: false, indexed: true, index_error: null}

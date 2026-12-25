@@ -440,6 +440,19 @@ private data.
   compose), plus a chat model endpoint and a self-hosted **moco-systemone** decision model.
 - Extensions resolve by name against **deployed** packages, so development means publishing to
   a dev stage: `scripts/dev-stage.sh` publishes, deploys and chats.
+- **Schedules** (§15) are installed by `seed-tools`, so `scripts/dev-stage.sh` (all) or
+  `scripts/dev-stage.sh seed <agent_id>` sets them up. To install or inspect them on their own:
+
+  ```bash
+  scripts/dev-stage.sh schedules            # moco run agent-harness-ops/agent-schedules -i '{"mode": "install"}'
+  scripts/dev-stage.sh schedules status     # schedules, paused flag, next fire times
+  ```
+
+  Install as an **admin**: a schedule runs as the user who installed it. Installing is
+  idempotent and never undoes an admin's pause or resume. `eval` and `keep_warm` start paused.
+  Pause, resume, "run now" and history are in the moco UI (Schedules) or `moco schedule`.
+  The schedules live in Temporal, so a reset Temporal dev server loses them: install again
+  after one.
 - Each package has its own `moco test` suites (around 130 suite files across harness, toolkit
   and agents). `scripts/check-packages.py` checks cross-package references.
 - The **UI** (`ui/`, Vite on :3004, also served at `/apps/moco-agent`) talks to only two

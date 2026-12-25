@@ -5,7 +5,10 @@ import {
   ChevronDown,
   ChevronRight,
   Loader2,
+  Lock,
+  Pencil,
   RefreshCw,
+  Sparkles,
   RotateCw,
   Trash2,
 } from 'lucide-react';
@@ -15,7 +18,7 @@ import { summarizeSource } from '@/lib/source-kinds';
 import { getSource } from '@/lib/agent-api';
 import { useAuth } from '@/lib/auth/auth-context';
 import { useAgent } from '@/lib/agent-context';
-import type { IndexSource, KnowledgeSource } from '@/types/admin';
+import type { IndexSource, KnowledgeSource, SetSourceSummaryRequest } from '@/types/admin';
 
 export function SourceRow({
   source,
@@ -24,6 +27,7 @@ export function SourceRow({
   onReindex,
   onRefresh,
   onSetRefreshInterval,
+  onSetSummary,
   onDelete,
 }: {
   source: KnowledgeSource;
@@ -36,6 +40,8 @@ export function SourceRow({
   onRefresh: () => Promise<void>;
   /** Scheduled refresh interval in hours; null turns it off. */
   onSetRefreshInterval: (everyHours: number | null) => Promise<void>;
+  /** An admin summary (locked), or `{summary: null, locked: false}` to regenerate. */
+  onSetSummary: (request: SetSourceSummaryRequest) => Promise<void>;
   onDelete: () => Promise<void>;
 }) {
   const { getAuthToken } = useAuth();
@@ -209,6 +215,12 @@ export function SourceRow({
           {source.keywords && source.keywords.length > 0 && (
             <Detail label="Keywords" value={source.keywords.join(', ')} />
           )}
+          <SummarySection
+            source={source}
+            canManage={canManage}
+            busy={busy}
+            onSave={(request) => run(() => onSetSummary(request))}
+          />
           <Detail label="Table" value={source.table_name ?? '—'} mono />
           {source.indexed_at && (
             <Detail label="Last indexed" value={new Date(source.indexed_at).toLocaleString()} />
@@ -277,6 +289,150 @@ export function SourceRow({
             </button>
           </div>
         </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * The source's high-level description (design §6.5.3): what the description index embeds
+ * to decide which sources a question searches. Generated once the source is indexed; an
+ * admin can replace it (then it is locked: re-indexing keeps it) or regenerate it.
+ */
+function SummarySection({
+  source,
+  canManage,
+  busy,
+  onSave,
+}: {
+  source: KnowledgeSource;
+  canManage: boolean;
+  busy: boolean;
+  onSave: (request: SetSourceSummaryRequest) => Promise<void>;
+}) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState('');
+  const [topics, setTopics] = useState('');
+  const summary = source.summary ?? null;
+  const locked = Boolean(source.summary_locked);
+  // A summary needs a serving source: regenerating samples its passages.
+  const canEdit = canManage && source.status === 'ready';
+
+  const startEdit = () => {
+    setText(summary?.text ?? '');
+    setTopics((summary?.topics ?? []).join(', '));
+    setEditing(true);
+  };
+
+  const save = async () => {
+    await onSave({
+      summary: {
+        text: text.trim(),
+        topics: topics
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean),
+      },
+      locked: true,
+    });
+    setEditing(false);
+  };
+
+  return (
+    <div>
+      <div className="mb-1 flex items-center gap-2">
+        <p className="font-medium text-gray-400">Summary</p>
+        {summary && (
+          <span
+            className="flex items-center gap-1 rounded bg-gray-800 px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-gray-400"
+            title={
+              summary.origin === 'admin'
+                ? 'Written by an admin'
+                : `Generated from the indexed passages${summary.model ? ` by ${summary.model}` : ''}`
+            }
+          >
+            {summary.origin === 'admin' ? 'admin' : 'generated'}
+            {locked && <Lock className="h-2.5 w-2.5" aria-label="locked" />}
+          </span>
+        )}
+        {canEdit && !editing && (
+          <>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={startEdit}
+              className="flex items-center gap-1 rounded px-1.5 py-0.5 text-gray-500 hover:bg-gray-800 hover:text-white disabled:opacity-50"
+              aria-label={`Edit the summary of ${source.name}`}
+            >
+              <Pencil className="h-3 w-3" />
+              Edit
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void onSave({ summary: null, locked: false })}
+              className="flex items-center gap-1 rounded px-1.5 py-0.5 text-gray-500 hover:bg-gray-800 hover:text-white disabled:opacity-50"
+              aria-label={`Regenerate the summary of ${source.name}`}
+              title="Generate it again from the indexed passages (unlocks an admin summary)"
+            >
+              <Sparkles className="h-3 w-3" />
+              {busy ? 'Working…' : 'Regenerate'}
+            </button>
+          </>
+        )}
+      </div>
+
+      {editing ? (
+        <div className="space-y-2">
+          <textarea
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            rows={4}
+            maxLength={1200}
+            className="w-full rounded border border-gray-700 bg-gray-900 px-2 py-1 text-xs text-gray-200"
+            aria-label="Summary text"
+            placeholder="What this source covers and which questions it answers"
+          />
+          <input
+            value={topics}
+            onChange={(e) => setTopics(e.target.value)}
+            className="w-full rounded border border-gray-700 bg-gray-900 px-2 py-1 text-xs text-gray-200"
+            aria-label="Summary topics"
+            placeholder="Topics, comma separated"
+          />
+          <p className="text-gray-600">Saved summaries are locked: re-indexing keeps them.</p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={busy || !text.trim()}
+              onClick={() => void save()}
+              className="rounded-md bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-500 disabled:opacity-50"
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => setEditing(false)}
+              className="rounded-md px-3 py-1 text-xs text-gray-400 hover:bg-gray-800 hover:text-white"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : summary ? (
+        <>
+          <p className="whitespace-pre-wrap text-gray-500">{summary.text}</p>
+          {summary.topics && summary.topics.length > 0 && (
+            <p className="mt-1 text-gray-600">Topics: {summary.topics.join(', ')}</p>
+          )}
+        </>
+      ) : (
+        <p className="text-gray-600">
+          {source.status === 'ready'
+            ? 'None yet. The description and keywords are searched alone until one is generated.'
+            : 'Generated once the source is indexed.'}
+        </p>
       )}
     </div>
   );

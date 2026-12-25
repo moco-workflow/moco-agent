@@ -8,8 +8,16 @@ import {
   registerSource,
   reindexSource,
   setSourceRefresh,
+  setSourceSummary,
+  syncSourceIndex,
 } from '@/lib/agent-api';
-import type { KnowledgeSource, RegisterSourceRequest, SourceScope } from '@/types/admin';
+import type {
+  KnowledgeSource,
+  RegisterSourceRequest,
+  SetSourceSummaryRequest,
+  SourceScope,
+  SyncSourceIndexResult,
+} from '@/types/admin';
 
 /**
  * Backoff while anything is indexing. A GitHub crawl can run 40 minutes; a flat
@@ -57,6 +65,10 @@ interface UseSourcesReturn {
   refreshNow: (name: string, scope: SourceScope) => Promise<void>;
   /** Sets (or, with null, clears) the scheduled refresh interval in hours. */
   setRefreshInterval: (name: string, scope: SourceScope, everyHours: number | null) => Promise<void>;
+  /** Sets an admin summary (locked), or regenerates with `{summary: null, locked: false}`. */
+  setSummary: (name: string, scope: SourceScope, request: SetSourceSummaryRequest) => Promise<void>;
+  /** Rebuilds the description index, generating missing summaries first. */
+  syncIndex: () => Promise<SyncSourceIndexResult>;
 }
 
 export function useSources(): UseSourcesReturn {
@@ -212,6 +224,22 @@ export function useSources(): UseSourcesReturn {
     [agentId, getAuthToken, fetchOnce]
   );
 
+  const setSummary = useCallback(
+    async (name: string, scope: SourceScope, request: SetSourceSummaryRequest) => {
+      const token = await getAuthToken();
+      await setSourceSummary(agentId, name, scope, request, token);
+      await fetchOnce(false);
+    },
+    [agentId, getAuthToken, fetchOnce]
+  );
+
+  const syncIndex = useCallback(async () => {
+    const token = await getAuthToken();
+    const result = await syncSourceIndex(agentId, { regenerateMissing: true, limit: 5 }, token);
+    await fetchOnce(false);
+    return result;
+  }, [agentId, getAuthToken, fetchOnce]);
+
   return {
     sources,
     isLoading,
@@ -223,5 +251,7 @@ export function useSources(): UseSourcesReturn {
     remove,
     refreshNow,
     setRefreshInterval,
+    setSummary,
+    syncIndex,
   };
 }

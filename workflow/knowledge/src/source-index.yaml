@@ -1,0 +1,230 @@
+# yaml-language-server: $schema=../../../../moco-devkit/moco-workflow-dev/skills/moco-developing-workflows/workflowspec_schema.json
+# ================================================================================
+# SOURCE-INDEX — the description index over knowledge sources (design §6.5.3)
+# ================================================================================
+#
+#   mode    in                                    data out
+#   ─────── ───────────────────────────────────── ─────────────────────────────────
+#   upsert  rows: [source row]                    {indexed: [{name, scope}], skipped, table_name}
+#   delete  rows: [{name, scope}]                 {deleted: [{name, scope}], skipped, table_name}
+#   search  query, top_k?, include_private?       {hits: [{name, scope, score}], table_name}
+#   every   agent_id, config (resolved: models.embedding, knowledge.pgvector_secret_key,
+#           access)
+#
+# The UPPER LEVEL of hierarchical knowledge retrieval: one document per source -- its
+# name, the admin's description and keywords, and the generated (or admin-set)
+# summary and topics -- so `knowledge select` can find the sources that matter for a
+# query before any source's chunk table is searched. ONE OWNER (§4.3): only this
+# wfspec calls llama_index.* on the description tables.
+#
+# A DERIVED index (like memory-vector): source-registry's rows stay the source of
+# truth, it can always be rebuilt (`knowledge sync_index`), so a failed write or
+# search is reported (ok: false) and never raised -- select falls back to the catalog.
+#
+# TABLES: `kbd_<m>`, <m> an 8-hex checksum of the embedding model (model_name,
+# base_url, embed_dim; the 31-polynomial of source-registry, the sandbox has no hash).
+# Vectors from different models are not comparable, so every model gets its own table
+# and an agent only ever reads the table of its own config.models.embedding.
+#
+# DOCUMENTS: id `shared|<name>` or `<h>|<name>` (<h>: source-registry's 8-hex checksum
+# of the user id, the one in private table names), metadata {name, scope, owner}
+# with owner `shared` or <h>. A private row is always written under the CALLER's <h>
+# (__user_info__, never an input), so nobody writes another user's documents, and
+# `search` reads the shared documents plus, with include_private, the caller's own:
+# two filtered queries, because llama_index filters are exact-match AND (no OR).
+#
+# AUTHORITY: writing a shared document needs what writing a shared source needs
+# (`access` write, scope shared). A caller without it gets its shared rows back in
+# `skipped`, not an error -- sync_index run by a user still indexes their private rows.
+# ================================================================================
+
+header:
+  schema_version: 2.0.0
+  workflow_name: source-index
+
+context:
+  valid_modes: ["upsert", "delete", "search"]
+  name_pattern: "^[a-z0-9][a-z0-9-]{0,47}$"
+  doc_chars: 4000
+  default_top_k: 10
+  shared_write: false
+  ok: false
+  data:
+  error:
+  shared_hits: []
+  private_hits: []
+
+input:
+  mode: search
+  agent_id:
+  config: {}
+  rows: []
+  query: ""
+  top_k:
+  include_private: false
+
+output:
+  ok: "{{ ok }}"
+  data: "{{ data }}"
+  error: "{{ error }}"
+
+main:
+  tasks:
+    - task_name: reject-unknown-mode
+      raise:
+        if: "{{ mode not in valid_modes }}"
+        type: error
+        error_type: AbortError
+        message: "source-index: invalid mode '{{ mode }}'. Must be one of: {{ ', '.join(valid_modes) }}"
+
+    - task_name: plan
+      set:
+        - _uid: '{{ str(__user_info__.get("user_id")) }}'
+        - owner_h: "{{ '%08x' % (sum(ord(c) * pow(31, i, 4294967296) for i, c in enumerate(_uid)) % 4294967296) }}"
+        - embed: "{{ ((config or {}).get('models') or {}).get('embedding') or {} }}"
+        - _mkey: "{{ str(embed.get('model_name')) + '|' + str(embed.get('base_url')) + '|' + str(embed.get('embed_dim')) }}"
+        - table_name: "{{ 'kbd_' + '%08x' % (sum(ord(c) * pow(31, i, 4294967296) for i, c in enumerate(_mkey)) % 4294967296) }}"
+        - vectordb:
+            table_name: "{{ table_name }}"
+            connection_string_secret_key: "{{ (((config or {}).get('knowledge') or {}).get('pgvector_secret_key')) or '' }}"
+        - valid_rows: >-
+            {{ [r for r in (rows or []) if isinstance(r, dict) and re.match(name_pattern, str(r.get('name') or ''))
+                and r.get('scope') in ['shared', 'private']] }}
+        - want_shared: "{{ mode in ['upsert', 'delete'] and any(r['scope'] == 'shared' for r in valid_rows) }}"
+        - error: >-
+            {{ {'code': 'unavailable', 'message': 'no models.embedding.embed_dim in config', 'retryable': False}
+               if not embed.get('embed_dim') else None }}
+
+    - task_name: authorize-shared-write
+      skip_if: "{{ error is not None or not want_shared }}"
+      workflow:
+        ref: agent-harness-foundation/access
+        mode: inline
+        input:
+          mode: authorize
+          agent_id: "{{ agent_id }}"
+          action: write
+          scope: shared
+          definition_access: "{{ (config or {}).get('access') }}"
+      output:
+        set:
+          - shared_write: "{{ bool((((_ or {}).get('data')) or {}).get('allow')) }}"
+
+    - task_name: build-docs
+      skip_if: "{{ error is not None or mode not in ['upsert', 'delete'] }}"
+      set:
+        - targets: "{{ [r for r in valid_rows if r['scope'] == 'private' or shared_write] }}"
+        - skipped: "{{ [{'name': r['name'], 'scope': r['scope']} for r in valid_rows if r not in targets] }}"
+        - doc_ids: "{{ [('shared' if r['scope'] == 'shared' else owner_h) + '|' + r['name'] for r in targets] }}"
+        - texts: >-
+            {{ [{'id': ('shared' if r['scope'] == 'shared' else owner_h) + '|' + r['name'],
+                 'text': ('\n'.join(x for x in [
+                            'Knowledge source: ' + r['name'],
+                            str(r.get('description') or '').strip(),
+                            ('Keywords: ' + ', '.join(str(k) for k in r.get('keywords'))) if r.get('keywords') else '',
+                            str((r.get('summary') or {}).get('text') or '').strip(),
+                            ('Topics: ' + ', '.join(str(t) for t in (r.get('summary') or {}).get('topics')))
+                              if (r.get('summary') or {}).get('topics') else ''] if x))[:doc_chars],
+                 'metadata': {'name': r['name'], 'scope': r['scope'],
+                              'owner': 'shared' if r['scope'] == 'shared' else owner_h}}
+                for r in targets] if mode == 'upsert' else [] }}
+        - ok: true
+        - data: >-
+            {{ {'indexed': [], 'deleted': [], 'skipped': skipped, 'table_name': table_name}
+               if not targets else None }}
+
+    - task_name: index-descriptions
+      skip_if: "{{ error is not None or mode != 'upsert' or data is not None }}"
+      activity:
+        type: llama_index.index_texts
+        input:
+          texts: "{{ texts }}"
+          vectordb_info: "{{ vectordb }}"
+          embed_model_info: "{{ embed }}"
+          chunk_size: 1024
+          chunk_overlap: 0
+          replace: true
+        options:
+          retry_policy: {timeout_sec: 120, max_attempts: 1}
+      output:
+        set:
+          - data: "{{ {'indexed': [{'name': r['name'], 'scope': r['scope']} for r in targets], 'skipped': skipped, 'table_name': table_name} }}"
+      on_error:
+        catch: true
+        do:
+          set:
+            - ok: false
+            - error: "{{ {'code': 'index_failed', 'message': str(_.get('error_message'))[:300], 'retryable': True} }}"
+            - data: "{{ {'indexed': [], 'skipped': skipped, 'table_name': table_name} }}"
+
+    - task_name: delete-descriptions
+      skip_if: "{{ error is not None or mode != 'delete' or data is not None }}"
+      activity:
+        type: llama_index.delete_docs
+        input:
+          ids: "{{ doc_ids }}"
+          vectordb_info: "{{ vectordb }}"
+          embed_model_info: "{{ embed }}"
+        options:
+          retry_policy: {timeout_sec: 60, max_attempts: 2}
+      output:
+        set:
+          - data: "{{ {'deleted': [{'name': r['name'], 'scope': r['scope']} for r in targets], 'skipped': skipped, 'table_name': table_name} }}"
+      on_error:
+        catch: true
+        do:
+          set:
+            - ok: false
+            - error: "{{ {'code': 'delete_failed', 'message': str(_.get('error_message'))[:300], 'retryable': True} }}"
+            - data: "{{ {'deleted': [], 'skipped': skipped, 'table_name': table_name} }}"
+
+    # ── search: shared documents, plus the caller's own private ones ────────
+    - task_name: search-descriptions
+      skip_if: "{{ error is not None or mode != 'search' or not str(query or '').strip() }}"
+      loop:
+        in: "{{ ['shared'] + ([owner_h] if include_private else []) }}"
+        foreach: search_owner
+        execute_mode: parallel
+        do:
+          task_name: search-owner
+          activity:
+            type: llama_index.query
+            input:
+              query: "{{ str(query)[:1000] }}"
+              vectordb_info: "{{ vectordb }}"
+              embed_model_info: "{{ embed }}"
+              top_k: "{{ int(top_k or default_top_k) }}"
+              response_mode: retrieve
+              filters: {owner: "{{ search_owner }}"}
+            options:
+              retry_policy: {timeout_sec: 20, max_attempts: 1}
+      output:
+        set:
+          - _nodes: >-
+              {{ [n for res in (_ or []) for n in ((res or {}).get('nodes') or [])
+                  if isinstance(n, dict) and (n.get('metadata') or {}).get('owner') in ['shared', owner_h]
+                  and (n.get('metadata') or {}).get('name')] }}
+          # One hit per source: its best chunk's score.
+          - _best: >-
+              {{ {(m['name'], m['scope']): max(float(n.get('score') or 0) for n in _nodes
+                                               if (n.get('metadata') or {}).get('name') == m['name']
+                                               and (n.get('metadata') or {}).get('scope') == m['scope'])
+                  for m in [n['metadata'] for n in _nodes]} }}
+          - ok: true
+          - data: >-
+              {{ {'hits': sorted([{'name': k[0], 'scope': k[1], 'score': round(v, 4)} for k, v in _best.items()],
+                                 key=lambda h: (-h['score'], h['name'])),
+                  'table_name': table_name} }}
+      on_error:
+        catch: true
+        do:
+          set:
+            - ok: false
+            - error: "{{ {'code': 'search_failed', 'message': str(_.get('error_message'))[:300], 'retryable': True} }}"
+            - data: "{{ {'hits': [], 'table_name': table_name} }}"
+
+    - task_name: shape-empty-search
+      skip_if: "{{ error is not None or mode != 'search' or bool(str(query or '').strip()) }}"
+      set:
+        - ok: true
+        - data: "{{ {'hits': [], 'table_name': table_name} }}"

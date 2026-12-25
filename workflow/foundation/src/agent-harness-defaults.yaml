@@ -100,6 +100,13 @@ context:
       allow_user_sources: false
       top_k_per_source: 4
       max_chunks: 8
+      # Hierarchical retrieval (§6.5.3): `knowledge select` searches the description
+      # index (one document per source: description, keywords, generated summary) and
+      # keeps at most select_top_k sources; a catalog this small is searched whole.
+      # select_min_score drops weaker hits; null keeps the top ones whatever their
+      # score (scores are not comparable across embedding models).
+      select_top_k: 3
+      select_min_score:
       # A secret NAME (P11) holding the pgvector connection string, resolved by the
       # activity. Empty: the llama_index activities fall back to the worker's
       # MOCO_PGVECTOR_CONN environment variable.
@@ -108,10 +115,9 @@ context:
     # ── decisions (§7.3): thresholds, agent tier only; tuned against labelled
     # sets (§18) before they are trusted ──────────────────────────────────
     decisions:
-      # PROVISIONAL until the plan-18 decision model evaluation: on local Laya the right
-      # source scored 0.58 and the wrong one 0.49 (plan-09 §8).
+      # PROVISIONAL until the plan-18 decision model evaluation. Sources are no longer
+      # scored here: knowledge select picks them (§6.5.3, F86).
       route:
-        source_min_p: 0.55
         clarify_min_score: 1.5     # ambiguity scale 0..2
         min_confidence: 0.5
         rewrite_min_p: 0.5
@@ -302,7 +308,7 @@ context:
         apikey_secret_key: "MY_DEEPSEEK_APIKEY"
         models:
           - {id: deepseek-v4-pro, label: "DeepSeek v4 Pro", max_tokens: 1200, tools: true, json_mode: true, context_window: 128000}
-          - {id: deepseek-v4.1-flash, label: "DeepSeek v4.1 Flash", max_tokens: 1200, tools: true, json_mode: true, context_window: 128000}
+          - {id: deepseek-flash, label: "DeepSeek Flash", max_tokens: 1200, tools: true, json_mode: true, context_window: 128000}
       - id: openai
         kind: inference
         label: OpenAI

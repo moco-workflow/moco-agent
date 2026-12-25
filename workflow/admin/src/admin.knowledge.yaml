@@ -14,6 +14,13 @@
 #   refresh_source   name, scope                            {source, indexer, table_name}:
 #                                                            re-index while it keeps serving
 #   set_source_refresh name, scope, every_hours             {source} (0 / null: off)
+#   set_source_summary name, scope, summary?, locked?,      {source, indexed}: an admin's
+#                    description?, keywords?                 summary (locked), or
+#                                                            summary: null + locked: false
+#                                                            to unlock and regenerate (§6.5.3)
+#   sync_source_index regenerate_missing?, limit?           {indexed, skipped, summarized,
+#                                                            errors, table_name}: rebuild the
+#                                                            description index for this agent
 #   delete_source    name, scope                            {removed}
 #   move_source      —                                      not_available yet
 #   check_sitemap    url                                    {url, is_sitemap, entry_count, reason,
@@ -28,9 +35,9 @@ header:
 
 context:
   valid_ops: ["list_sources", "get_source", "register_source", "reindex_source", "delete_source", "move_source", "check_sitemap",
-              "refresh_source", "set_source_refresh"]
+              "refresh_source", "set_source_refresh", "set_source_summary", "sync_source_index"]
   manage_ops: {register_source: register, reindex_source: reindex, delete_source: delete, refresh_source: refresh,
-               set_source_refresh: set_refresh}
+               set_source_refresh: set_refresh, set_source_summary: set_summary, sync_source_index: sync_index}
   ok: false
   data:
   error:
@@ -52,6 +59,11 @@ input:
   kind:
   wfspec_name:
   source_config: {}
+  # set_source_summary / sync_source_index (§6.5.3)
+  summary:
+  locked:
+  regenerate_missing: false
+  limit: 3
 
 output:
   ok: "{{ ok }}"
@@ -93,7 +105,8 @@ main:
           - data: >-
               {{ {'sources': [dict({k: s.get(k) for k in ['name', 'scope', 'kind', 'status', 'description', 'keywords', 'node_count', 'indexed_at', 'error',
                                                             'table_name', 'embed_model_info', 'updated_at', 'updated_by',
-                                                            'refreshing', 'refresh_error', 'refresh_failed_at']},
+                                                            'refreshing', 'refresh_error', 'refresh_failed_at',
+                                                            'summary', 'summary_locked']},
                                    refresh_every_hours=(s.get('refresh') or {}).get('every_hours'))
                               for s in (((_ or {}).get('data') or {}).get('sources') or [])]} }}
           - error: "{{ (_ or {}).get('error') }}"
@@ -129,6 +142,11 @@ main:
           kind: "{{ kind or 'pgvector' }}"
           wfspec_name: "{{ wfspec_name }}"
           source_config: "{{ source_config or {} }}"
+          summary: "{{ summary }}"
+          locked: "{{ locked }}"
+          regenerate_missing: "{{ regenerate_missing is True }}"
+          # Each summary is a model call inside this request: at most 10 per call.
+          limit: "{{ max(0, min(10, limit)) if isinstance(limit, int) else 3 }}"
       output:
         set:
           - ok: "{{ (_ or {}).get('ok') }}"
